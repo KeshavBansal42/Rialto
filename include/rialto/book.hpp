@@ -58,5 +58,13 @@ namespace rialto
 
             return best_bid;
         }
+
+        std::uint64_t askQuantityAt(Price price) const {
+            auto it = asks_.find(price);
+
+            if(it == asks_.end()) return 0;
+
+            return (*it).second.total_quantity;
+        }
     };
 }
