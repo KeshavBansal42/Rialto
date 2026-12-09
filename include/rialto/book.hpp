@@ -1,18 +1,16 @@
 #pragma once
 
 #include "types.hpp"
-#include <vector>
 #include <optional>
 #include <list>
 #include <map>
+#include <functional>
 
 namespace rialto
 {
     struct OrderBook
     {
     private:
-        std::vector<LimitOrder> orders_;
-
         struct PriceLevel {
             std::list<LimitOrder> orders;
             std::uint64_t total_quantity = 0;
@@ -20,13 +18,19 @@ namespace rialto
 
         std::map<Price, PriceLevel> asks_;
 
+        std::map<Price, PriceLevel, std::greater<Price>> bids_;
+
     public:
         bool empty() const {
-            return orders_.empty() && asks_.empty();
+            return bids_.empty() && asks_.empty();
         }
 
         void addOrder(const LimitOrder &order) {
-            if(order.side == Side::Buy) orders_.push_back(order);
+            if(order.side == Side::Buy) {
+                PriceLevel& level = bids_[order.price];
+                level.orders.push_back(order);
+                level.total_quantity += order.quantity;
+            }
 
             else {
                 PriceLevel& level = asks_[order.price];
@@ -43,6 +47,16 @@ namespace rialto
             best_ask = asks_.begin() -> first;
 
             return best_ask;
+        }
+
+        std::optional<Price> bestBid() const {
+            std::optional<Price> best_bid;
+
+            if(bids_.empty()) return best_bid;
+
+            best_bid = bids_.begin() -> first;
+
+            return best_bid;
         }
     };
 }
