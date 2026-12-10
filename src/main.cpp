@@ -16,8 +16,18 @@ int main() {
     orders.addOrder(third_sell_at_101);
 
     std::cout << orders.askQuantityAt(101) << std::endl;
-    std::cout << orders.askQuantityAt(103) << std::endl;
-    std::cout << orders.askQuantityAt(102) << std::endl;
+    
+    orders.cancelAsk(101, 1);
+
+    std::cout << orders.askQuantityAt(101) << std::endl;
+
+    orders.cancelAsk(101, 3);
+
+    std::cout << orders.askQuantityAt(101) << std::endl;
+    if(orders.bestAsk().has_value()) std::cout << orders.bestAsk().value() << std::endl;
+    else std::cout << "No sell orders" << std::endl;
+
+    std::cout << orders.cancelAsk(101, 3) << std::endl;
     
     return 0;
 }
