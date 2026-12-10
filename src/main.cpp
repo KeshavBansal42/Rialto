@@ -1,26 +1,30 @@
 #include <iostream>
-#include <unordered_map>
+#include <list>
 #include "rialto/types.hpp"
+#include "rialto/book.hpp"
 
 int main() {
     std::cout << "Rialto opening...\n";
 
-    std::unordered_map<rialto::OrderKey, rialto::Price, rialto::OrderKeyHash> prices;
+    rialto::OrderBook orders;
 
-    prices[{1,7}]=101;
-    prices[{2,7}]=103;
+    const rialto::LimitOrder client1_sell{{1, 7}, rialto::Side::Sell, 101, 3};
+    const rialto::LimitOrder client2_sell{{2, 7}, rialto::Side::Sell, 101, 4};
 
-    auto it = prices.find({1,7});
-    if(it!=prices.end()) std::cout << it->second << std::endl;
-    else std::cout << "Entry not found" << std::endl;
+    orders.addOrder(client1_sell);
 
-    it = prices.find({2,7});
-    if(it!=prices.end()) std::cout << it->second << std::endl;
-    else std::cout << "Entry not found" << std::endl;
+    if(orders.hasOrder(client1_sell.key)) std::cout << "Book has the order" << std::endl;
+    else std::cout << "Book does not have the order" << std::endl;
 
-    it = prices.find({2,6});
-    if(it!=prices.end()) std::cout << it->second << std::endl;
-    else std::cout << "Entry not found" << std::endl;
-    
+    std::cout << orders.addOrder(client1_sell) << std::endl;
+    std::cout << orders.askQuantityAt(101) << std::endl;
+
+    std::cout << orders.addOrder(client2_sell) << std::endl;
+    std::cout << orders.askQuantityAt(101) << std::endl;
+
+    orders.cancelAsk(client1_sell.price, client1_sell.key);
+    if(orders.hasOrder(client1_sell.key)) std::cout << "Book has the order" << std::endl;
+    else std::cout << "Book does not have the order" << std::endl;
+
     return 0;
 }

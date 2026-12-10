@@ -4,6 +4,7 @@
 #include <optional>
 #include <list>
 #include <map>
+#include <unordered_map>
 #include <functional>
 
 namespace rialto
@@ -16,27 +17,42 @@ namespace rialto
             std::uint64_t total_quantity = 0;
         };
 
+        struct OrderLocation {
+            Side side;
+            Price price;
+            std::list<rialto::LimitOrder>::iterator order_it;
+        };
+
         std::map<Price, PriceLevel> asks_;
 
         std::map<Price, PriceLevel, std::greater<Price>> bids_;
+
+        std::unordered_map<OrderKey, OrderLocation, OrderKeyHash> order_index_;
 
     public:
         bool empty() const {
             return bids_.empty() && asks_.empty();
         }
 
-        void addOrder(const LimitOrder &order) {
+        bool addOrder(const LimitOrder &order) {
+            auto it = order_index_.find(order.key);
+            if(it != order_index_.end()) return false;
+
             if(order.side == Side::Buy) {
                 PriceLevel& level = bids_[order.price];
-                level.orders.push_back(order);
+                auto order_it = level.orders.insert(level.orders.end(), order);
+                order_index_[order_it->key] = {order_it->side, order_it->price, order_it};
                 level.total_quantity += order.quantity;
             }
 
             else {
                 PriceLevel& level = asks_[order.price];
-                level.orders.push_back(order);
+                auto order_it = level.orders.insert(level.orders.end(), order);
+                order_index_[order_it->key] = {order_it->side, order_it->price, order_it};
                 level.total_quantity += order.quantity;
             }
+
+            return true;
         }
 
         std::optional<Price> bestAsk() const {
@@ -77,6 +93,7 @@ namespace rialto
             for(auto order_it = level.orders.begin(); order_it != level.orders.end(); order_it++) {
                 if((*order_it).key == key) {
                     level.total_quantity -= (*order_it).quantity;
+                    order_index_.erase(key);
                     level.orders.erase(order_it);
                     if(level.orders.empty()) {
                         asks_.erase(price);
@@ -86,6 +103,10 @@ namespace rialto
             }
             
             return false;
+        }
+
+        bool hasOrder(const OrderKey& key) const {
+            return order_index_.contains(key);
         }
     };
 }
