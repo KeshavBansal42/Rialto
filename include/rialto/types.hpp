@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstdint>
+#include <cstddef>
+#include <functional>
 
 namespace rialto
 {
@@ -19,6 +21,16 @@ namespace rialto
         OrderId order_id;
 
         bool operator==(const OrderKey&) const = default;
+    };
+
+    struct OrderKeyHash {
+        std::size_t operator()(const OrderKey& key) const {
+            std::size_t client_hash = std::hash<ClientId>{}(key.client_id);
+            std::size_t order_hash = std::hash<OrderId>{}(key.order_id);
+
+            std::size_t hash = client_hash * 31 + order_hash;
+            return hash;
+        }
     };
     
     struct LimitOrder {
