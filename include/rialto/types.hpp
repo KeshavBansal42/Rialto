@@ -10,10 +10,19 @@ namespace rialto
 
     using OrderId = std::uint64_t;
 
+    using ClientId = std::uint64_t;
+    
     enum class Side { Buy , Sell };
 
+    struct OrderKey {
+        ClientId client_id;
+        OrderId order_id;
+
+        bool operator==(const OrderKey&) const = default;
+    };
+    
     struct LimitOrder {
-        OrderId id;
+        OrderKey key;
         Side side;
         Price price;
         Quantity quantity;

@@ -67,7 +67,7 @@ namespace rialto
             return (*it).second.total_quantity;
         }
 
-        bool cancelAsk(Price price, OrderId id) {
+        bool cancelAsk(Price price, const OrderKey& key) {
             auto level_it = asks_.find(price);
 
             if(level_it == asks_.end()) return false;
@@ -75,7 +75,7 @@ namespace rialto
             PriceLevel& level = (*level_it).second;
 
             for(auto order_it = level.orders.begin(); order_it != level.orders.end(); order_it++) {
-                if((*order_it).id == id) {
+                if((*order_it).key == key) {
                     level.total_quantity -= (*order_it).quantity;
                     level.orders.erase(order_it);
                     if(level.orders.empty()) {

@@ -5,29 +5,19 @@
 int main() {
     std::cout << "Rialto opening...\n";
 
-    const rialto::LimitOrder first_sell_at_101{1, rialto::Side::Sell, 101, 3};
-    const rialto::LimitOrder second_sell_at_103{2, rialto::Side::Sell, 103, 3};
-    const rialto::LimitOrder third_sell_at_101{3, rialto::Side::Sell, 101, 4};
+    const rialto::LimitOrder client1_sell{{1, 7}, rialto::Side::Sell, 101, 3};
+    const rialto::LimitOrder client2_sell{{2, 7}, rialto::Side::Sell, 101, 4};
 
     rialto::OrderBook orders;
-    
-    orders.addOrder(first_sell_at_101);
-    orders.addOrder(second_sell_at_103);
-    orders.addOrder(third_sell_at_101);
+
+    orders.addOrder(client1_sell);
+    orders.addOrder(client2_sell);
+
+    orders.cancelAsk(101, client2_sell.key);
+    std::cout << orders.cancelAsk(101, client2_sell.key) << std::endl;
 
     std::cout << orders.askQuantityAt(101) << std::endl;
-    
-    orders.cancelAsk(101, 1);
-
-    std::cout << orders.askQuantityAt(101) << std::endl;
-
-    orders.cancelAsk(101, 3);
-
-    std::cout << orders.askQuantityAt(101) << std::endl;
-    if(orders.bestAsk().has_value()) std::cout << orders.bestAsk().value() << std::endl;
-    else std::cout << "No sell orders" << std::endl;
-
-    std::cout << orders.cancelAsk(101, 3) << std::endl;
+    std::cout << orders.cancelAsk(101, client1_sell.key) << std::endl;
     
     return 0;
 }
