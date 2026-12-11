@@ -39,4 +39,11 @@ namespace rialto
         Price price;
         Quantity quantity;
     };
+
+    struct Trade {
+        OrderKey buy_key;
+        OrderKey sell_key;
+        Quantity quantity;
+        Price price;
+    };
 } // namespace rialto

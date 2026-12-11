@@ -8,20 +8,22 @@ int main() {
 
     rialto::OrderBook orders;
 
-    const rialto::LimitOrder client1_sell{{1, 7}, rialto::Side::Sell, 101, 4};
-    const rialto::LimitOrder client2_buy{{2, 7}, rialto::Side::Buy, 99, 3};
-    const rialto::LimitOrder client3_buy{{3, 7}, rialto::Side::Buy, 101, 3};
-    const rialto::LimitOrder client4_sell{{4, 7}, rialto::Side::Sell, 101, 4};
-    const rialto::LimitOrder client5_sell{{5, 7}, rialto::Side::Sell, 99, 4};
+    const rialto::LimitOrder client1_sell{{1, 7}, rialto::Side::Sell, 101, 3};
+    const rialto::LimitOrder client2_sell{{2, 7}, rialto::Side::Sell, 101, 4};
+
+    const rialto::LimitOrder client3_buy{{3, 7}, rialto::Side::Buy, 103, 5};
 
     orders.addOrder(client1_sell);
+    orders.addOrder(client2_sell);
 
-    std::cout << orders.wouldCross(client2_buy) << std::endl;
-    std::cout << orders.wouldCross(client3_buy) << std::endl;
-
-    orders.addOrder(client2_buy);
-    std::cout << orders.wouldCross(client4_sell) << std::endl;
-    std::cout << orders.wouldCross(client5_sell) << std::endl;
+    auto preview = orders.previewBuyTrade(client3_buy);
+    if(preview.has_value()) {
+        std::cout << preview.value().sell_key.client_id << std::endl;
+        std::cout << preview.value().price << std::endl;
+        std::cout << preview.value().quantity << std::endl;
+    } else {
+        std::cout << "Somehting went wrong!" << std::endl;
+    }
 
     return 0;
 }

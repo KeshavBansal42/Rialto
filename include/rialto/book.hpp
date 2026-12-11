@@ -6,6 +6,7 @@
 #include <map>
 #include <unordered_map>
 #include <functional>
+#include <algorithm>
 
 namespace rialto
 {
@@ -129,6 +130,21 @@ namespace rialto
                 if(order.price <= best_bid.value()) return true;
             }
             return false;
+        }
+
+
+        std::optional<Trade> previewBuyTrade(const LimitOrder& order) const {
+            std::optional<Trade> trade;
+
+            if(order.side == Side::Buy && wouldCross(order)) {
+                if(asks_.empty()) return trade;
+
+                LimitOrder sell_order =  *(asks_.begin()->second.orders.begin());
+
+                trade = {order.key, sell_order.key, std::min(order.quantity, sell_order.quantity), sell_order.price};
+            }
+
+            return trade;
         }
     };
 }
