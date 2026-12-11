@@ -110,6 +110,27 @@ namespace rialto
             return true;
         }
 
+        bool cancelBid(const OrderKey& key) {
+            auto location_it = order_index_.find(key);
+            if(location_it == order_index_.end()) return false;
+
+            OrderLocation location = location_it->second;
+            if(location.side == Side::Sell) return false;
+
+            auto level_it = bids_.find(location.price);
+
+            if(level_it == bids_.end()) return false;
+
+            PriceLevel& level = (*level_it).second;
+
+            level.total_quantity -= location.order_it->quantity;
+            order_index_.erase(location_it);
+            level.orders.erase(location.order_it);
+            if(level.orders.empty()) bids_.erase(level_it);
+
+            return true;
+        }
+
         bool hasOrder(const OrderKey& key) const {
             return order_index_.contains(key);
         }
