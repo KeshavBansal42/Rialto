@@ -30,6 +30,12 @@ namespace rialto
         std::unordered_map<OrderKey, OrderLocation, OrderKeyHash> order_index_;
 
     public:
+        OrderBook() = default;
+
+        OrderBook(const OrderBook&) = delete;
+
+        OrderBook& operator=(const OrderBook&) = delete;
+
         bool empty() const {
             return bids_.empty() && asks_.empty();
         }
