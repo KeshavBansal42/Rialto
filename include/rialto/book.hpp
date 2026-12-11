@@ -146,5 +146,24 @@ namespace rialto
 
             return trade;
         }
+
+        std::optional<Trade> matchBuyOnce(LimitOrder& order) {
+            std::optional<Trade> trade = previewBuyTrade(order);
+
+            if(trade.has_value()) {
+                if(trade.value().quantity == 0) return std::nullopt;
+                PriceLevel& level = asks_.begin()->second;
+                order.quantity -= trade.value().quantity;
+                level.orders.begin()->quantity -= trade.value().quantity;
+                level.total_quantity -= trade.value().quantity;
+                if(level.orders.begin()->quantity == 0) {
+                    order_index_.erase(trade.value().sell_key);
+                    level.orders.erase(level.orders.begin());
+                }
+                if(level.orders.empty()) asks_.erase(asks_.begin()); 
+            }
+
+            return trade;
+        }
     };
 }
