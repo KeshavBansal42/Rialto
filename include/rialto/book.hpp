@@ -117,5 +117,18 @@ namespace rialto
         bool hasOrder(const OrderKey& key) const {
             return order_index_.contains(key);
         }
+
+        bool wouldCross(const LimitOrder& order) const {
+            if(order.side == Side::Buy) {
+                auto best_ask = bestAsk();
+                if(!best_ask.has_value()) return false;
+                if(order.price >= best_ask.value()) return true;
+            } else {
+                auto best_bid = bestBid();
+                if(!best_bid.has_value()) return false;
+                if(order.price <= best_bid.value()) return true;
+            }
+            return false;
+        }
     };
 }
