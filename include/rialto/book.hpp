@@ -89,26 +89,25 @@ namespace rialto
             return (*it).second.total_quantity;
         }
 
-        bool cancelAsk(Price price, const OrderKey& key) {
-            auto level_it = asks_.find(price);
+        bool cancelAsk(const OrderKey& key) {
+            auto location_it = order_index_.find(key);
+            if(location_it == order_index_.end()) return false;
+
+            OrderLocation location = location_it->second;
+            if(location.side == Side::Buy) return false;
+
+            auto level_it = asks_.find(location.price);
 
             if(level_it == asks_.end()) return false;
 
             PriceLevel& level = (*level_it).second;
 
-            for(auto order_it = level.orders.begin(); order_it != level.orders.end(); order_it++) {
-                if((*order_it).key == key) {
-                    level.total_quantity -= (*order_it).quantity;
-                    order_index_.erase(key);
-                    level.orders.erase(order_it);
-                    if(level.orders.empty()) {
-                        asks_.erase(price);
-                    }
-                    return true;
-                }
-            }
+            level.total_quantity -= location.order_it->quantity;
+            order_index_.erase(location_it);
+            level.orders.erase(location.order_it);
+            if(level.orders.empty()) asks_.erase(level_it);
             
-            return false;
+            return true;
         }
 
         bool hasOrder(const OrderKey& key) const {
