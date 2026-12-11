@@ -89,46 +89,29 @@ namespace rialto
             return (*it).second.total_quantity;
         }
 
-        bool cancelAsk(const OrderKey& key) {
+        bool cancelOrder(const OrderKey& key) {
             auto location_it = order_index_.find(key);
             if(location_it == order_index_.end()) return false;
 
             OrderLocation location = location_it->second;
-            if(location.side == Side::Buy) return false;
 
-            auto level_it = asks_.find(location.price);
+            auto erase_from = [&](auto& levels) {
+                auto level_it = levels.find(location.price);
 
-            if(level_it == asks_.end()) return false;
+                if(level_it == levels.end()) return false;
 
-            PriceLevel& level = (*level_it).second;
+                PriceLevel& level = (*level_it).second;
 
-            level.total_quantity -= location.order_it->quantity;
-            order_index_.erase(location_it);
-            level.orders.erase(location.order_it);
-            if(level.orders.empty()) asks_.erase(level_it);
-            
-            return true;
-        }
+                level.total_quantity -= location.order_it->quantity;
+                order_index_.erase(location_it);
+                level.orders.erase(location.order_it);
+                if(level.orders.empty()) levels.erase(level_it);
 
-        bool cancelBid(const OrderKey& key) {
-            auto location_it = order_index_.find(key);
-            if(location_it == order_index_.end()) return false;
+                return true;
+            };
 
-            OrderLocation location = location_it->second;
-            if(location.side == Side::Sell) return false;
-
-            auto level_it = bids_.find(location.price);
-
-            if(level_it == bids_.end()) return false;
-
-            PriceLevel& level = (*level_it).second;
-
-            level.total_quantity -= location.order_it->quantity;
-            order_index_.erase(location_it);
-            level.orders.erase(location.order_it);
-            if(level.orders.empty()) bids_.erase(level_it);
-
-            return true;
+            if(location.side == Side::Buy) return erase_from(bids_);
+            else return erase_from(asks_);
         }
 
         bool hasOrder(const OrderKey& key) const {
