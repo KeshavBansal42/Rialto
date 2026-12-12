@@ -11,7 +11,7 @@ int main() {
     const rialto::LimitOrder client1_buy{{1, 7}, rialto::Side::Buy, 99, 4};
     const rialto::LimitOrder client2_buy{{2, 7}, rialto::Side::Buy, 101, 3};
 
-    rialto::LimitOrder client3_sell{{3, 7}, rialto::Side::Sell, 99, 8};
+    rialto::LimitOrder client3_sell{{3, 7}, rialto::Side::Sell, 98, 8};
 
     orders.addOrder(client1_buy);
     orders.addOrder(client2_buy);
@@ -25,6 +25,9 @@ int main() {
         std::cout << trade.value().price << std::endl;
         std::cout << trade.value().quantity << std::endl;
     }
+    if(client3_sell.quantity>0) orders.addOrder(client3_sell);
+
+    std::cout << orders.askQuantityAt(98) << std::endl;
 
     return 0;
 }
