@@ -16,17 +16,18 @@ int main() {
     orders.addOrder(client1_buy);
     orders.addOrder(client2_buy);
 
+    auto trades = orders.matchLimitOrder(client3_sell);
 
-    while(true) {
-        auto trade = orders.matchSellOnce(client3_sell);
-        if(!trade.has_value()) break;
-
-        std::cout << trade.value().buy_key.client_id << std::endl;
-        std::cout << trade.value().price << std::endl;
-        std::cout << trade.value().quantity << std::endl;
+    for(auto trade: trades) {
+        std::cout << trade.buy_key.client_id << std::endl;
     }
-    if(client3_sell.quantity>0) orders.addOrder(client3_sell);
 
+    std::cout << orders.askQuantityAt(98) << std::endl;
+
+    rialto::LimitOrder client3_buy{{3, 7}, rialto::Side::Buy, 98, 1};
+
+    trades = orders.matchLimitOrder(client3_buy);
+    std::cout << trades.size() << std::endl;
     std::cout << orders.askQuantityAt(98) << std::endl;
 
     return 0;

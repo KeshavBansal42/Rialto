@@ -7,6 +7,7 @@
 #include <unordered_map>
 #include <functional>
 #include <algorithm>
+#include <vector>
 
 namespace rialto
 {
@@ -210,6 +211,26 @@ namespace rialto
             }
 
             return trade;
+        }
+
+        std::vector<Trade> matchLimitOrder(LimitOrder& order) {
+            std::vector<Trade> trades;
+            if(hasOrder(order.key)) return trades;
+            if(order.side == Side::Sell) {
+                while(true) {
+                    auto trade = matchSellOnce(order);
+                    if(!trade.has_value()) break;
+                    trades.push_back(trade.value());
+                }
+            } else {
+                while(true) {
+                    auto trade = matchBuyOnce(order);
+                    if(!trade.has_value()) break;
+                    trades.push_back(trade.value());
+                }
+            }
+            if(order.quantity>0) addOrder(order);
+            return trades;
         }
     };
 }
