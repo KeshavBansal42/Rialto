@@ -42,6 +42,8 @@ namespace rialto
         }
 
         bool addOrder(const LimitOrder &order) {
+            if(order.quantity == 0) return false;
+
             auto it = order_index_.find(order.key);
             if(it != order_index_.end()) return false;
 
@@ -132,35 +134,79 @@ namespace rialto
             return false;
         }
 
+        std::optional<Trade> matchBuyOnce(LimitOrder& order) {
+            if (order.side != Side::Buy || order.quantity == 0 || asks_.empty()) {
+                return std::nullopt;
+            }
 
-        std::optional<Trade> previewBuyTrade(const LimitOrder& order) const {
-            std::optional<Trade> trade;
+            auto level_it = asks_.begin();
+            if (order.price < level_it->first) {
+                return std::nullopt;
+            }
 
-            if(order.side == Side::Buy && wouldCross(order)) {
-                if(asks_.empty()) return trade;
+            PriceLevel& level = level_it->second;
+            LimitOrder& resting_sell = level.orders.front();
+            const Quantity fill_quantity = std::min(order.quantity, resting_sell.quantity);
+            if (fill_quantity == 0) {
+                return std::nullopt;
+            }
 
-                LimitOrder sell_order =  *(asks_.begin()->second.orders.begin());
+            const Trade trade{
+                .buy_key = order.key,
+                .sell_key = resting_sell.key,
+                .quantity = fill_quantity,
+                .price = resting_sell.price,
+            };
 
-                trade = {order.key, sell_order.key, std::min(order.quantity, sell_order.quantity), sell_order.price};
+            order.quantity -= fill_quantity;
+            resting_sell.quantity -= fill_quantity;
+            level.total_quantity -= fill_quantity;
+
+            if (resting_sell.quantity == 0) {
+                order_index_.erase(trade.sell_key);
+                level.orders.pop_front();
+                if (level.orders.empty()) {
+                    asks_.erase(level_it);
+                }
             }
 
             return trade;
         }
 
-        std::optional<Trade> matchBuyOnce(LimitOrder& order) {
-            std::optional<Trade> trade = previewBuyTrade(order);
+        std::optional<Trade> matchSellOnce(LimitOrder& order) {
+            if (order.side != Side::Sell || order.quantity == 0 || bids_.empty()) {
+                return std::nullopt;
+            }
 
-            if(trade.has_value()) {
-                if(trade.value().quantity == 0) return std::nullopt;
-                PriceLevel& level = asks_.begin()->second;
-                order.quantity -= trade.value().quantity;
-                level.orders.begin()->quantity -= trade.value().quantity;
-                level.total_quantity -= trade.value().quantity;
-                if(level.orders.begin()->quantity == 0) {
-                    order_index_.erase(trade.value().sell_key);
-                    level.orders.erase(level.orders.begin());
+            auto level_it = bids_.begin();
+            if (order.price > level_it->first) {
+                return std::nullopt;
+            }
+
+            PriceLevel& level = level_it->second;
+            LimitOrder& resting_buy = level.orders.front();
+            const Quantity fill_quantity = std::min(order.quantity, resting_buy.quantity);
+            if (fill_quantity == 0) {
+                return std::nullopt;
+            }
+
+            const Trade trade{
+                .buy_key = resting_buy.key,
+                .sell_key = order.key,
+                .quantity = fill_quantity,
+                .price = resting_buy.price,
+            };
+
+            order.quantity -= fill_quantity;
+            resting_buy.quantity -= fill_quantity;
+            level.total_quantity -= fill_quantity;
+
+            if (resting_buy.quantity == 0) {
+                order_index_.erase(trade.buy_key);
+                level.orders.pop_front();
+                if (level.orders.empty()) {
+                    bids_.erase(level_it);
                 }
-                if(level.orders.empty()) asks_.erase(asks_.begin()); 
             }
 
             return trade;
