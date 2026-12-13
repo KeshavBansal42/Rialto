@@ -33,6 +33,45 @@ namespace rialto
 
         std::map<ClientId, OrderId> last_accepted_id_;
 
+        std::optional<Trade> matchBuyAtBestAsk(const OrderKey& key, Quantity& quantity, std::optional<Price> price) {
+            if (quantity == 0 || asks_.empty()) {
+                return std::nullopt;
+            }
+
+            auto level_it = asks_.begin();
+            if (price.has_value() && price < level_it->first) {
+                return std::nullopt;
+            }
+
+            PriceLevel& level = level_it->second;
+            LimitOrder& resting_sell = level.orders.front();
+            const Quantity fill_quantity = std::min(quantity, resting_sell.quantity);
+            if (fill_quantity == 0) {
+                return std::nullopt;
+            }
+
+            const Trade trade{
+                .buy_key = key,
+                .sell_key = resting_sell.key,
+                .quantity = fill_quantity,
+                .price = resting_sell.price,
+            };
+
+            quantity -= fill_quantity;
+            resting_sell.quantity -= fill_quantity;
+            level.total_quantity -= fill_quantity;
+
+            if (resting_sell.quantity == 0) {
+                order_index_.erase(trade.sell_key);
+                level.orders.pop_front();
+                if (level.orders.empty()) {
+                    asks_.erase(level_it);
+                }
+            }
+
+            return trade;
+        }
+
     public:
         OrderBook() = default;
 
@@ -142,42 +181,11 @@ namespace rialto
         }
 
         std::optional<Trade> matchBuyOnce(LimitOrder& order) {
-            if (order.side != Side::Buy || order.quantity == 0 || asks_.empty()) {
+            if (order.side != Side::Buy) {
                 return std::nullopt;
             }
 
-            auto level_it = asks_.begin();
-            if (order.price < level_it->first) {
-                return std::nullopt;
-            }
-
-            PriceLevel& level = level_it->second;
-            LimitOrder& resting_sell = level.orders.front();
-            const Quantity fill_quantity = std::min(order.quantity, resting_sell.quantity);
-            if (fill_quantity == 0) {
-                return std::nullopt;
-            }
-
-            const Trade trade{
-                .buy_key = order.key,
-                .sell_key = resting_sell.key,
-                .quantity = fill_quantity,
-                .price = resting_sell.price,
-            };
-
-            order.quantity -= fill_quantity;
-            resting_sell.quantity -= fill_quantity;
-            level.total_quantity -= fill_quantity;
-
-            if (resting_sell.quantity == 0) {
-                order_index_.erase(trade.sell_key);
-                level.orders.pop_front();
-                if (level.orders.empty()) {
-                    asks_.erase(level_it);
-                }
-            }
-
-            return trade;
+            return matchBuyAtBestAsk(order.key, order.quantity, order.price);
         }
 
         std::optional<Trade> matchSellOnce(LimitOrder& order) {

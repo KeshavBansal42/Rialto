@@ -8,20 +8,16 @@ int main() {
 
     rialto::OrderBook orders;
 
-    rialto::LimitOrder client1_buy{{1, 7}, rialto::Side::Buy, 99, 1};
-    rialto::LimitOrder client1_buy2{{1, 6}, rialto::Side::Buy, 99, 1};
-    rialto::LimitOrder client1_buy3{{1, 8}, rialto::Side::Buy, 99, 1};
-    orders.matchLimitOrder(client1_buy);
-    orders.cancelOrder(client1_buy.key);
-
-    auto trades = orders.matchLimitOrder(client1_buy);
-    std::cout << trades.has_value() << std::endl;
-
-    trades = orders.matchLimitOrder(client1_buy2);
-    std::cout << trades.has_value() << std::endl;
+    rialto::LimitOrder client1_sell{{1, 7}, rialto::Side::Sell, 101, 3};
+    rialto::LimitOrder client2_sell{{2, 7}, rialto::Side::Sell, 105, 4};
+    rialto::LimitOrder client3_buy{{3, 8}, rialto::Side::Buy, 103, 5};
     
-    trades = orders.matchLimitOrder(client1_buy3);
-    std::cout << trades.has_value() << std::endl;
+    orders.addOrder(client1_sell);
+    orders.addOrder(client2_sell);
+    orders.matchLimitOrder(client3_buy);
 
+    std::cout << orders.bestAsk().value() << std::endl;
+    std::cout << orders.bestBid().value() << std::endl;
+    std::cout << client3_buy.quantity << std::endl;
     return 0;
 }
