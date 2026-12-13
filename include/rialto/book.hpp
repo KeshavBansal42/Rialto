@@ -31,6 +31,8 @@ namespace rialto
 
         std::unordered_map<OrderKey, OrderLocation, OrderKeyHash> order_index_;
 
+        std::map<ClientId, OrderId> last_accepted_id_;
+
     public:
         OrderBook() = default;
 
@@ -219,6 +221,8 @@ namespace rialto
 
         std::optional<std::vector<Trade>> matchLimitOrder(LimitOrder& order) {
             if(hasOrder(order.key) || order.quantity==0 || order.price<=0) return std::nullopt;
+            auto client_it = last_accepted_id_.find(order.key.client_id);
+            if(client_it != last_accepted_id_.end() && client_it->second >= order.key.order_id) return std::nullopt;
             std::vector<Trade> trades;
             if(order.side == Side::Sell) {
                 while(true) {
@@ -236,6 +240,7 @@ namespace rialto
                 return std::nullopt;
             }
             if(order.quantity>0) addOrder(order);
+            last_accepted_id_[order.key.client_id] = order.key.order_id;
             return trades;
         }
     };
