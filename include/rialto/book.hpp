@@ -213,9 +213,9 @@ namespace rialto
             return trade;
         }
 
-        std::vector<Trade> matchLimitOrder(LimitOrder& order) {
+        std::optional<std::vector<Trade>> matchLimitOrder(LimitOrder& order) {
+            if(hasOrder(order.key) || order.quantity==0) return std::nullopt;
             std::vector<Trade> trades;
-            if(hasOrder(order.key)) return trades;
             if(order.side == Side::Sell) {
                 while(true) {
                     auto trade = matchSellOnce(order);
