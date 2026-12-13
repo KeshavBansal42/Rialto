@@ -8,24 +8,19 @@ int main() {
 
     rialto::OrderBook orders;
 
-    rialto::LimitOrder client1_sell{{1, 7}, rialto::Side::Sell, 98, 1};
-    rialto::LimitOrder client1_buy{{1, 7}, rialto::Side::Buy, 98, 1};
+    rialto::LimitOrder client1_buy{{1, 7}, rialto::Side::Buy, 99, 1};
+    orders.addOrder(client1_buy);
 
-    auto trades = orders.matchLimitOrder(client1_sell);
+    rialto::LimitOrder client2_sell{{2, 7}, rialto::Side::Sell, 0, 1};
+    auto trades = orders.matchLimitOrder(client2_sell);
+
     if(trades.has_value()) {
         std::cout << trades.value().size() << std::endl;
     } else {
         std::cout << "Invalid order" << std::endl;
     }
 
-    trades = orders.matchLimitOrder(client1_buy);
-    if(trades.has_value()) {
-        std::cout << trades.value().size() << std::endl;
-    } else {
-        std::cout << "Invalid order" << std::endl;
-    }
-
-    std::cout << orders.askQuantityAt(98) << std::endl;
+    std::cout << orders.bestBid().value() << std::endl;
 
     return 0;
 }

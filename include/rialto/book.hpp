@@ -43,7 +43,7 @@ namespace rialto
         }
 
         bool addOrder(const LimitOrder &order) {
-            if(order.quantity == 0) return false;
+            if(order.quantity == 0 || order.price <= 0) return false;
 
             auto it = order_index_.find(order.key);
             if(it != order_index_.end()) return false;
@@ -214,7 +214,7 @@ namespace rialto
         }
 
         std::optional<std::vector<Trade>> matchLimitOrder(LimitOrder& order) {
-            if(hasOrder(order.key) || order.quantity==0) return std::nullopt;
+            if(hasOrder(order.key) || order.quantity==0 || order.price<=0) return std::nullopt;
             std::vector<Trade> trades;
             if(order.side == Side::Sell) {
                 while(true) {
