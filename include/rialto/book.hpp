@@ -55,11 +55,15 @@ namespace rialto
                 level.total_quantity += order.quantity;
             }
 
-            else {
+            else if(order.side == Side::Sell) {
                 PriceLevel& level = asks_[order.price];
                 auto order_it = level.orders.insert(level.orders.end(), order);
                 order_index_[order_it->key] = {order_it->side, order_it->price, order_it};
                 level.total_quantity += order.quantity;
+            } 
+            
+            else {
+                return false;
             }
 
             return true;
@@ -222,12 +226,14 @@ namespace rialto
                     if(!trade.has_value()) break;
                     trades.push_back(trade.value());
                 }
-            } else {
+            } else if(order.side == Side::Buy) {
                 while(true) {
                     auto trade = matchBuyOnce(order);
                     if(!trade.has_value()) break;
                     trades.push_back(trade.value());
                 }
+            } else {
+                return std::nullopt;
             }
             if(order.quantity>0) addOrder(order);
             return trades;
