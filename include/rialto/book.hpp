@@ -264,5 +264,10 @@ namespace rialto
             if(order.side == Side::Buy) return matchBuyAtBestAsk(order.key, order.quantity, std::nullopt);
             return std::nullopt;
         }
+
+        std::optional<Trade> matchMarketSellOnce(MarketOrder& order) {
+            if(order.side == Side::Sell) return matchSellAtBestBid(order.key, order.quantity, std::nullopt);
+            return std::nullopt;
+        }
     };
 }
