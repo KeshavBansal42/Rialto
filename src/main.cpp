@@ -8,25 +8,21 @@ int main() {
 
     rialto::OrderBook orders;
 
-    rialto::LimitOrder client1_sell{{1, 7}, rialto::Side::Sell, 101, 3};
-    rialto::LimitOrder client2_sell{{2, 7}, rialto::Side::Sell, 105, 4};
-    rialto::MarketOrder client3_buy{{3, 8}, rialto::Side::Buy, 5};
+    rialto::LimitOrder client1_buy{{1, 7}, rialto::Side::Buy, 105, 3};
+    rialto::LimitOrder client2_buy{{2, 7}, rialto::Side::Buy, 101, 4};
+    rialto::LimitOrder client3_sell{{3, 8}, rialto::Side::Sell, 103, 5};
     
-    orders.addOrder(client1_sell);
-    orders.addOrder(client2_sell);
-    auto trade = orders.matchMarketBuyOnce(client3_buy);
-    if(trade.has_value()) {
-        std::cout << trade.value().price << std::endl;
-        std::cout << trade.value().quantity << std::endl;
+    orders.addOrder(client1_buy);
+    orders.addOrder(client2_buy);
+    auto trades = orders.matchLimitOrder(client3_sell);
+    if(trades.has_value()) {
+        for(auto trade: trades.value()) {
+            std::cout << trade.price << std::endl;
+            std::cout << trade.quantity << std::endl;
+        }
     }
-    trade = orders.matchMarketBuyOnce(client3_buy);
-    if(trade.has_value()) {
-        std::cout << trade.value().price << std::endl;
-        std::cout << trade.value().quantity << std::endl;
-    }
-    
-    std::cout << client3_buy.quantity << std::endl;
-    std::cout << orders.askQuantityAt(105) << std::endl;
+    std::cout << orders.bestAsk().value() << std::endl;
+    std::cout << orders.bestBid().value() << std::endl;
 
     return 0;
 }
