@@ -251,5 +251,10 @@ namespace rialto
             last_accepted_id_[order.key.client_id] = order.key.order_id;
             return trades;
         }
+
+        std::optional<Trade> matchMarketBuyOnce(MarketOrder& order) {
+            if(order.side == Side::Buy) return matchBuyAtBestAsk(order.key, order.quantity, std::nullopt);
+            return std::nullopt;
+        }
     };
 }

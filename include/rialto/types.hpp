@@ -40,6 +40,12 @@ namespace rialto
         Quantity quantity;
     };
 
+    struct MarketOrder {
+        OrderKey key;
+        Side side;
+        Quantity quantity;
+    };
+
     struct Trade {
         OrderKey buy_key;
         OrderKey sell_key;
