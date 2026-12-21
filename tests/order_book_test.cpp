@@ -1,4 +1,8 @@
+#include <algorithm>
+#include <cstddef>
 #include <iostream>
+#include <optional>
+#include <vector>
 
 #include "rialto/book.hpp"
 #include "rialto/types.hpp"
@@ -203,6 +207,165 @@ bool testOrderIdHistoryAcrossOrderTypes() {
     return true;
 }
 
+std::optional<std::size_t> findBestCrossingAsk(
+    const std::vector<rialto::LimitOrder>& resting_orders, rialto::Price buy_limit) {
+    std::optional<std::size_t> best_index;
+
+    for (std::size_t index = 0; index < resting_orders.size(); ++index) {
+        const rialto::LimitOrder& order = resting_orders[index];
+        if (order.side != rialto::Side::Sell || order.price > buy_limit) {
+            continue;
+        }
+
+        if (!best_index.has_value() || order.price < resting_orders[*best_index].price) {
+            best_index = index;
+        }
+    }
+
+    return best_index;
+}
+
+std::optional<rialto::Trade> referenceMatchBuyOnce(
+    std::vector<rialto::LimitOrder>& resting_orders, rialto::LimitOrder& buy) {
+    if (buy.side != rialto::Side::Buy || buy.quantity == 0) {
+        return std::nullopt;
+    }
+
+    const auto best_index = findBestCrossingAsk(resting_orders, buy.price);
+    if (!best_index.has_value()) {
+        return std::nullopt;
+    }
+
+    const auto sell_it = resting_orders.begin() + static_cast<std::ptrdiff_t>(*best_index);
+    const rialto::Quantity fill_quantity = std::min(buy.quantity, sell_it->quantity);
+    if (fill_quantity == 0) {
+        return std::nullopt;
+    }
+
+    const rialto::Trade trade{
+        .buy_key = buy.key,
+        .sell_key = sell_it->key,
+        .quantity = fill_quantity,
+        .price = sell_it->price,
+    };
+
+    buy.quantity -= fill_quantity;
+    sell_it->quantity -= fill_quantity;
+    if (sell_it->quantity == 0) {
+        resting_orders.erase(sell_it);
+    }
+
+    return trade;
+}
+
+bool testBuyFillAgainstReference() {
+    const rialto::LimitOrder first_sell{{1, 7}, rialto::Side::Sell, 101, 3};
+    const rialto::LimitOrder second_sell{{2, 7}, rialto::Side::Sell, 101, 4};
+    const rialto::LimitOrder incoming_buy{{3, 7}, rialto::Side::Buy, 103, 5};
+    std::vector<rialto::LimitOrder> resting_orders{first_sell, second_sell};
+    rialto::LimitOrder reference_buy = incoming_buy;
+
+    const auto reference_trade = referenceMatchBuyOnce(resting_orders, reference_buy);
+    if (!reference_trade.has_value() || reference_trade->buy_key != incoming_buy.key ||
+        reference_trade->sell_key != first_sell.key || reference_trade->quantity != 3 ||
+        reference_trade->price != 101) {
+        std::cerr << "Expected the reference buy to fill 3 units at 101 with the first seller.\n";
+        return false;
+    }
+    if (reference_buy.quantity != 2) {
+        std::cerr << "Expected 2 units left on the reference buy.\n";
+        return false;
+    }
+    if (resting_orders.size() != 1 || resting_orders.front().key != second_sell.key ||
+        resting_orders.front().quantity != 4) {
+        std::cerr << "Expected only the second seller's 4 units to remain in the reference book.\n";
+        return false;
+    }
+
+    rialto::OrderBook book;
+    if (!book.addOrder(first_sell) || !book.addOrder(second_sell)) {
+        std::cerr << "Could not add the resting sells for the buy fill comparison.\n";
+        return false;
+    }
+
+    rialto::LimitOrder book_buy = incoming_buy;
+    const auto book_trade = book.matchBuyOnce(book_buy);
+    if (!book_trade.has_value() || book_trade->buy_key != reference_trade->buy_key ||
+        book_trade->sell_key != reference_trade->sell_key ||
+        book_trade->price != reference_trade->price ||
+        book_trade->quantity != reference_trade->quantity) {
+        std::cerr << "Rialto disagreed with the reference buy fill.\n";
+        return false;
+    }
+
+    const rialto::LimitOrder& remaining_sell = resting_orders.front();
+    if (book_buy.quantity != reference_buy.quantity ||
+        book.askQuantityAt(remaining_sell.price) != remaining_sell.quantity) {
+        std::cerr << "Rialto disagreed with the reference quantities after one fill.\n";
+        return false;
+    }
+    if (book.hasOrder(first_sell.key) || !book.hasOrder(remaining_sell.key)) {
+        std::cerr << "Rialto disagreed with the reference resting sells after one fill.\n";
+        return false;
+    }
+
+    std::cout << "Buy fill comparison passed.\n";
+    return true;
+}
+
+bool testCrossingAskAgainstReference() {
+    const std::vector<rialto::LimitOrder> resting_orders{
+        {{3, 7}, rialto::Side::Sell, 105, 4},
+        {{2, 7}, rialto::Side::Sell, 101, 3},
+        {{1, 7}, rialto::Side::Sell, 101, 4},
+    };
+
+    struct Scenario {
+        rialto::Price buy_limit;
+        std::optional<std::size_t> expected_index;
+    };
+    const Scenario scenarios[]{{100, std::nullopt}, {103, 1}};
+
+    for (const Scenario& scenario : scenarios) {
+        const auto best_index = findBestCrossingAsk(resting_orders, scenario.buy_limit);
+        if (best_index != scenario.expected_index) {
+            std::cerr << "Unexpected reference ask for buy limit " << scenario.buy_limit << ".\n";
+            return false;
+        }
+
+        rialto::OrderBook book;
+        for (const rialto::LimitOrder& order : resting_orders) {
+            if (!book.addOrder(order)) {
+                std::cerr << "Could not add the resting sells for the reference comparison.\n";
+                return false;
+            }
+        }
+
+        rialto::LimitOrder buy{{4, 7}, rialto::Side::Buy, scenario.buy_limit, 1};
+        const auto trades = book.matchLimitOrder(buy);
+        const std::size_t expected_trade_count = best_index.has_value() ? 1 : 0;
+        if (!trades.has_value() || trades->size() != expected_trade_count) {
+            std::cerr << "Rialto disagreed with the reference trade count for buy limit "
+                      << scenario.buy_limit << ".\n";
+            return false;
+        }
+
+        if (best_index.has_value()) {
+            const rialto::LimitOrder& expected_sell = resting_orders[*best_index];
+            const rialto::Trade& trade = trades->front();
+            if (trade.sell_key != expected_sell.key || trade.price != expected_sell.price ||
+                trade.quantity != 1) {
+                std::cerr << "Rialto disagreed with the reference fill for buy limit "
+                          << scenario.buy_limit << ".\n";
+                return false;
+            }
+        }
+    }
+
+    std::cout << "Crossing ask reference test passed.\n";
+    return true;
+}
+
 } // namespace
 
 int main() {
@@ -211,8 +374,10 @@ int main() {
     const bool market_remainder_passed = testMarketRemainder();
     const bool cancellation_passed = testCancelPartiallyFilledOrder();
     const bool order_id_history_passed = testOrderIdHistoryAcrossOrderTypes();
+    const bool reference_ask_passed = testCrossingAskAgainstReference();
+    const bool reference_buy_fill_passed = testBuyFillAgainstReference();
     if (!limit_buy_passed || !fifo_passed || !market_remainder_passed || !cancellation_passed ||
-        !order_id_history_passed) {
+        !order_id_history_passed || !reference_ask_passed || !reference_buy_fill_passed) {
         return 1;
     }
     return 0;
