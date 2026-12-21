@@ -7,6 +7,10 @@ add_executable(rialto src/main.cpp)
 target_compile_features(rialto PRIVATE cxx_std_20)
 target_include_directories(rialto PRIVATE include)
 
+add_executable(order_book_bench benchmarks/order_book_bench.cpp)
+target_compile_features(order_book_bench PRIVATE cxx_std_20)
+target_include_directories(order_book_bench PRIVATE include)
+
 include(CTest)
 
 if(BUILD_TESTING)
