@@ -6,3 +6,13 @@ add_executable(rialto src/main.cpp)
 
 target_compile_features(rialto PRIVATE cxx_std_20)
 target_include_directories(rialto PRIVATE include)
+
+include(CTest)
+
+if(BUILD_TESTING)
+    add_executable(order_book_test tests/order_book_test.cpp)
+    target_compile_features(order_book_test PRIVATE cxx_std_20)
+    target_include_directories(order_book_test PRIVATE include)
+
+    add_test(NAME order_book_test COMMAND order_book_test)
+endif()

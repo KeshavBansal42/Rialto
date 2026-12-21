@@ -111,6 +111,21 @@ namespace rialto
             return trade;
         }
 
+        std::vector<Trade> matchIncoming(const OrderKey& key, Side side, Quantity& remaining_quantity, std::optional<Price> limit_price) {
+            std::vector<Trade> trades;
+            while(true) {
+                std::optional<Trade> trade;
+                if(side == Side::Buy) {
+                    trade = matchBuyAtBestAsk(key, remaining_quantity, limit_price);
+                } else {
+                    trade = matchSellAtBestBid(key, remaining_quantity, limit_price);
+                }
+                if(!trade.has_value()) break;
+                trades.push_back(trade.value());
+            }
+            return trades;
+        }
+
     public:
         OrderBook() = default;
 
@@ -236,25 +251,10 @@ namespace rialto
         }
 
         std::optional<std::vector<Trade>> matchLimitOrder(LimitOrder& order) {
-            if(hasOrder(order.key) || order.quantity==0 || order.price<=0) return std::nullopt;
+            if(hasOrder(order.key) || order.quantity==0 || order.price<=0 || (order.side!=Side::Buy && order.side!=Side::Sell)) return std::nullopt;
             auto client_it = last_accepted_id_.find(order.key.client_id);
             if(client_it != last_accepted_id_.end() && client_it->second >= order.key.order_id) return std::nullopt;
-            std::vector<Trade> trades;
-            if(order.side == Side::Sell) {
-                while(true) {
-                    auto trade = matchSellOnce(order);
-                    if(!trade.has_value()) break;
-                    trades.push_back(trade.value());
-                }
-            } else if(order.side == Side::Buy) {
-                while(true) {
-                    auto trade = matchBuyOnce(order);
-                    if(!trade.has_value()) break;
-                    trades.push_back(trade.value());
-                }
-            } else {
-                return std::nullopt;
-            }
+            std::vector<Trade> trades = matchIncoming(order.key, order.side, order.quantity, order.price);
             if(order.quantity>0) addOrder(order);
             last_accepted_id_[order.key.client_id] = order.key.order_id;
             return trades;
@@ -271,25 +271,10 @@ namespace rialto
         }
 
         std::optional<std::vector<Trade>> matchMarketOrder(MarketOrder& order) {
-            if(hasOrder(order.key) || order.quantity==0) return std::nullopt;
+            if(hasOrder(order.key) || order.quantity==0 || (order.side!=Side::Buy && order.side!=Side::Sell)) return std::nullopt;
             auto client_it = last_accepted_id_.find(order.key.client_id);
             if(client_it != last_accepted_id_.end() && client_it->second >= order.key.order_id) return std::nullopt;
-            std::vector<Trade> trades;
-            if(order.side == Side::Sell) {
-                while(true) {
-                    auto trade = matchMarketSellOnce(order);
-                    if(!trade.has_value()) break;
-                    trades.push_back(trade.value());
-                }
-            } else if(order.side == Side::Buy) {
-                while(true) {
-                    auto trade = matchMarketBuyOnce(order);
-                    if(!trade.has_value()) break;
-                    trades.push_back(trade.value());
-                }
-            } else {
-                return std::nullopt;
-            }
+            std::vector<Trade> trades = matchIncoming(order.key, order.side, order.quantity, std::nullopt);
             last_accepted_id_[order.key.client_id] = order.key.order_id;
             return trades;
         }
