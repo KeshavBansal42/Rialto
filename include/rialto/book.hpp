@@ -14,6 +14,8 @@ namespace rialto
     struct OrderBook
     {
     private:
+        friend struct OrderBookTestAccess;
+
         struct PriceLevel {
             std::list<LimitOrder> orders;
             std::uint64_t total_quantity = 0;
