@@ -31,4 +31,10 @@ if(BUILD_TESTING)
     target_include_directories(order_book_differential_test PRIVATE include)
 
     add_test(NAME order_book_differential_test COMMAND order_book_differential_test)
+
+    add_executable(codec_test tests/codec_test.cpp)
+    target_compile_features(codec_test PRIVATE cxx_std_20)
+    target_include_directories(codec_test PRIVATE include)
+
+    add_test(NAME codec_test COMMAND codec_test)
 endif()

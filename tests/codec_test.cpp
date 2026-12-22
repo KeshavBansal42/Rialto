@@ -1,0 +1,160 @@
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <iostream>
+#include <limits>
+#include <span>
+
+#include "rialto/net/codec.hpp"
+
+namespace {
+
+using rialto::net::decodeHeader;
+using rialto::net::decodeNewLimit;
+using rialto::net::encodeHeader;
+using rialto::net::encodeNewLimit;
+using rialto::net::NewLimitFields;
+
+using HeaderBytes = std::array<std::uint8_t, 4>;
+using NewLimitBytes = std::array<std::uint8_t, 25>;
+
+constexpr HeaderBytes new_limit_header{0x00, 0x19, 0x01, 0x01};
+constexpr NewLimitBytes golden_buy{
+    0x00, 0x19, 0x01, 0x01,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
+    0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x64,
+    0x00, 0x00, 0x00, 0x0A,
+};
+constexpr NewLimitBytes golden_sell{
+    0x00, 0x19, 0x01, 0x01,
+    0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF,
+    0x01,
+    0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80,
+    0x89, 0xAB, 0xCD, 0xEF,
+};
+
+bool expect(bool condition, const char* message) {
+    if (!condition) {
+        std::cerr << message << '\n';
+    }
+    return condition;
+}
+
+bool decodesTo(std::span<const std::uint8_t> bytes, const NewLimitFields& expected) {
+    const auto fields = decodeNewLimit(bytes);
+    return fields && fields->order_id == expected.order_id && fields->wire_side == expected.wire_side &&
+           fields->price_ticks == expected.price_ticks && fields->quantity == expected.quantity;
+}
+
+bool testValidHeaders() {
+    struct HeaderCase {
+        HeaderBytes bytes;
+        std::uint16_t length;
+        std::uint8_t type;
+    };
+    constexpr std::array cases{
+        HeaderCase{{0x00, 0x04, 0x01, 0x04}, 4, 0x04},
+        HeaderCase{new_limit_header, 25, 0x01},
+        HeaderCase{{0x01, 0x00, 0x01, 0x01}, 256, 0x01},
+    };
+    for (const auto& test : cases) {
+        const auto header = decodeHeader(test.bytes);
+        if (encodeHeader(test.length, test.type) != test.bytes || !header ||
+            header->total_length != test.length || header->version != 1 || header->type != test.type) {
+            std::cerr << "Header for length " << test.length << " did not match the wire format.\n";
+            return false;
+        }
+    }
+    const auto header = decodeHeader(golden_buy);
+    return expect(header && header->total_length == 25 && header->version == 1 && header->type == 0x01,
+                  "Expected to decode the header at the start of a complete frame.");
+}
+
+bool testMalformedHeaders() {
+    const std::span<const std::uint8_t> bytes{new_limit_header};
+    for (std::size_t size = 0; size < bytes.size(); ++size) {
+        if (decodeHeader(bytes.first(size))) {
+            std::cerr << "Accepted a header with only " << size << " bytes.\n";
+            return false;
+        }
+    }
+    return expect(!decodeHeader(HeaderBytes{0x00, 0x00, 0x01, 0x01}), "Accepted a zero frame length.") &&
+           expect(!decodeHeader(HeaderBytes{0x00, 0x03, 0x01, 0x01}), "Accepted a frame length below 4.") &&
+           expect(!decodeHeader(HeaderBytes{0x01, 0x01, 0x01, 0x01}), "Accepted a frame length above 256.") &&
+           expect(!decodeHeader(HeaderBytes{0x00, 0x19, 0x02, 0x01}), "Accepted protocol version 2.");
+}
+
+bool testNewLimitGoldenFrames() {
+    constexpr NewLimitFields buy{1, 0, 100, 10};
+    constexpr NewLimitFields sell{0x0123456789ABCDEFULL, 1, 0x1020304050607080ULL, 0x89ABCDEFU};
+    return expect(encodeNewLimit(buy.order_id, buy.wire_side, buy.price_ticks, buy.quantity) == golden_buy,
+                  "Encoded buy differs from the protocol example.") &&
+           expect(decodesTo(golden_buy, buy), "Decoded buy differs from the protocol example.") &&
+           expect(encodeNewLimit(sell.order_id, sell.wire_side, sell.price_ticks, sell.quantity) == golden_sell,
+                  "Encoded sell differs from the expected byte order or field layout.") &&
+           expect(decodesTo(golden_sell, sell), "Decoded sell differs from the expected fields.");
+}
+
+bool testNewLimitMalformedFrames() {
+    const std::span<const std::uint8_t> bytes{golden_buy};
+    for (std::size_t size = 0; size < bytes.size(); ++size) {
+        if (decodeNewLimit(bytes.first(size))) {
+            std::cerr << "Accepted a NEW_LIMIT prefix of " << size << " bytes.\n";
+            return false;
+        }
+    }
+
+    std::array<std::uint8_t, golden_buy.size() + 1> with_trailing_byte{};
+    std::copy(golden_buy.begin(), golden_buy.end(), with_trailing_byte.begin());
+
+    auto bad_header = golden_buy;
+    bad_header[3] = 0x03;
+    const bool wrong_type_rejected = expect(!decodeNewLimit(bad_header), "Accepted a CANCEL type as NEW_LIMIT.");
+    bad_header = golden_buy;
+    bad_header[2] = 0x02;
+    const bool wrong_version_rejected = expect(!decodeNewLimit(bad_header), "Accepted a NEW_LIMIT with version 2.");
+    bad_header = golden_buy;
+    bad_header[1] = 24;
+    const bool short_length_rejected = expect(!decodeNewLimit(bad_header), "Accepted a declared length of 24.");
+    bad_header[1] = 26;
+    const bool long_length_rejected = expect(!decodeNewLimit(bad_header), "Accepted a declared length of 26.");
+    const bool trailing_byte_rejected = expect(!decodeNewLimit(with_trailing_byte),
+                                               "Accepted an extra byte after a NEW_LIMIT frame.");
+
+    return wrong_type_rejected && wrong_version_rejected && short_length_rejected &&
+           long_length_rejected && trailing_byte_rejected;
+}
+
+bool testNewLimitWireFieldRoundTrips() {
+    constexpr auto max_u64 = std::numeric_limits<std::uint64_t>::max();
+    constexpr auto max_u32 = std::numeric_limits<std::uint32_t>::max();
+    constexpr std::array cases{
+        NewLimitFields{max_u64, 1, 0x7FFFFFFFFFFFFFFFULL, max_u32},
+        NewLimitFields{0, 0, 0, 0},
+        NewLimitFields{42, 0xFF, max_u64, 1},
+    };
+    for (const auto& fields : cases) {
+        const auto bytes = encodeNewLimit(fields.order_id, fields.wire_side, fields.price_ticks, fields.quantity);
+        if (!expect(decodesTo(bytes, fields), "NEW_LIMIT round trip changed a raw wire field.")) {
+            return false;
+        }
+    }
+    return true;
+}
+
+} // namespace
+
+int main() {
+    const bool valid_headers_passed = testValidHeaders();
+    const bool malformed_headers_passed = testMalformedHeaders();
+    const bool golden_frames_passed = testNewLimitGoldenFrames();
+    const bool malformed_frames_passed = testNewLimitMalformedFrames();
+    const bool round_trips_passed = testNewLimitWireFieldRoundTrips();
+    if (!valid_headers_passed || !malformed_headers_passed || !golden_frames_passed ||
+        !malformed_frames_passed || !round_trips_passed) {
+        return 1;
+    }
+    return 0;
+}
