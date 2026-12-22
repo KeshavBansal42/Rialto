@@ -53,11 +53,17 @@ int main() {
 
     int exit_status = 0;
     char buffer[1024];
-    const auto received_bytes = ::recv(client_fd, buffer, sizeof(buffer), 0);
-    if (received_bytes == -1) {
-        std::perror("recv");
-        exit_status = 1;
-    } else if (received_bytes > 0) {
+    while (exit_status == 0) {
+        const auto received_bytes = ::recv(client_fd, buffer, sizeof(buffer), 0);
+        if (received_bytes == 0) {
+            break;
+        }
+        if (received_bytes == -1) {
+            std::perror("recv");
+            exit_status = 1;
+            break;
+        }
+
         const auto echo_size = static_cast<std::size_t>(received_bytes);
         std::size_t sent_bytes = 0;
         while (sent_bytes < echo_size) {
