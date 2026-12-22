@@ -1,5 +1,6 @@
 #include "socket_fd.hpp"
 
+#include <cerrno>
 #include <cstddef>
 #include <cstdio>
 #include <iostream>
@@ -41,7 +42,12 @@ int main() {
 
     std::cout << "Listening on 127.0.0.1:" << port << std::endl;
 
-    const rialto::SocketFd client(::accept(listener.get(), nullptr, nullptr));
+    int accepted_fd;
+    do {
+        accepted_fd = ::accept(listener.get(), nullptr, nullptr);
+    } while (accepted_fd == -1 && errno == EINTR);
+
+    const rialto::SocketFd client(accepted_fd);
     if (client.get() == -1) {
         std::perror("accept");
         return 1;
@@ -57,6 +63,9 @@ int main() {
             break;
         }
         if (received_bytes == -1) {
+            if (errno == EINTR) {
+                continue;
+            }
             std::perror("recv");
             exit_status = 1;
             break;
@@ -67,6 +76,9 @@ int main() {
         while (sent_bytes < echo_size) {
             const auto sent = ::send(client.get(), buffer + sent_bytes, echo_size - sent_bytes,
                                      MSG_NOSIGNAL);
+            if (sent == -1 && errno == EINTR) {
+                continue;
+            }
             if (sent <= 0) {
                 if (sent == -1) {
                     std::perror("send");
