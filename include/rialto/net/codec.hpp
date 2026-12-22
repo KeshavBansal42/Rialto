@@ -29,6 +29,8 @@ inline constexpr std::uint16_t max_frame_size = 256;
 inline constexpr std::uint8_t protocol_version = 1;
 inline constexpr std::uint16_t new_limit_frame_size = 25;
 inline constexpr std::uint8_t new_limit_type = 0x01;
+inline constexpr std::uint16_t new_market_frame_size = 17;
+inline constexpr std::uint8_t new_market_type = 0x02;
 
 constexpr std::uint8_t* writeBigEndian(std::uint8_t* output, std::uint64_t value,
                                        std::size_t byte_count) noexcept {
@@ -105,6 +107,20 @@ constexpr std::optional<NewLimitFields> decodeNewLimit(std::span<const std::uint
         .price_ticks = detail::readBigEndian(body.subspan(9, 8)),
         .quantity = static_cast<std::uint32_t>(detail::readBigEndian(body.subspan(17, 4))),
     };
+}
+
+constexpr std::array<std::uint8_t, detail::new_market_frame_size> encodeNewMarket(
+    std::uint64_t order_id, std::uint8_t wire_side, std::uint32_t quantity) noexcept {
+    std::array<std::uint8_t, detail::new_market_frame_size> frame{};
+    const auto header = encodeHeader(detail::new_market_frame_size, detail::new_market_type);
+
+    auto* next_field = std::copy(header.begin(), header.end(), frame.data());
+    next_field = detail::writeBigEndian(next_field, order_id, 8);
+    *next_field = wire_side;
+    ++next_field;
+    detail::writeBigEndian(next_field, quantity, 4);
+
+    return frame;
 }
 
 } // namespace rialto::net

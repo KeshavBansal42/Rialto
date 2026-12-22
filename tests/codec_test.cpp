@@ -14,6 +14,7 @@ using rialto::net::decodeHeader;
 using rialto::net::decodeNewLimit;
 using rialto::net::encodeHeader;
 using rialto::net::encodeNewLimit;
+using rialto::net::encodeNewMarket;
 using rialto::net::NewLimitFields;
 
 using HeaderBytes = std::array<std::uint8_t, 4>;
@@ -144,6 +145,17 @@ bool testNewLimitWireFieldRoundTrips() {
     return true;
 }
 
+bool testNewMarketGoldenFrame() {
+    constexpr std::array<std::uint8_t, 17> golden_market_sell{
+        0x00, 0x11, 0x01, 0x02,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
+        0x01,
+        0x00, 0x00, 0x00, 0x0A,
+    };
+    return expect(encodeNewMarket(1, 1, 10) == golden_market_sell,
+                  "Encoded NEW_MARKET sell differs from the expected bytes.");
+}
+
 } // namespace
 
 int main() {
@@ -152,8 +164,9 @@ int main() {
     const bool golden_frames_passed = testNewLimitGoldenFrames();
     const bool malformed_frames_passed = testNewLimitMalformedFrames();
     const bool round_trips_passed = testNewLimitWireFieldRoundTrips();
+    const bool market_golden_frame_passed = testNewMarketGoldenFrame();
     if (!valid_headers_passed || !malformed_headers_passed || !golden_frames_passed ||
-        !malformed_frames_passed || !round_trips_passed) {
+        !malformed_frames_passed || !round_trips_passed || !market_golden_frame_passed) {
         return 1;
     }
     return 0;
