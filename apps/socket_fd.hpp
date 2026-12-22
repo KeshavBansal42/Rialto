@@ -21,6 +21,17 @@ public:
 
     SocketFd(SocketFd&& other) noexcept : fd_(std::exchange(other.fd_, -1)) {}
 
+    SocketFd& operator=(SocketFd&& other) noexcept {
+        if (this == &other) {
+            return *this;
+        }
+        if (fd_ >= 0) {
+            ::close(fd_);
+        }
+        fd_ = std::exchange(other.fd_, -1);
+        return *this;
+    }
+
     int get() const noexcept {
         return fd_;
     }
