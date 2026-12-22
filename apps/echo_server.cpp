@@ -13,6 +13,13 @@ int main() {
         return 1;
     }
 
+    constexpr int reuse_address = 1;
+    if (::setsockopt(socket_fd, SOL_SOCKET, SO_REUSEADDR, &reuse_address, sizeof(reuse_address)) == -1) {
+        std::perror("setsockopt SO_REUSEADDR");
+        ::close(socket_fd);
+        return 1;
+    }
+
     constexpr int port = 9000;
     sockaddr_in address{};
     address.sin_family = AF_INET;
@@ -44,6 +51,15 @@ int main() {
     std::cout << "Client connected\n";
 
     int exit_status = 0;
+    char buffer[1024];
+    const auto received_bytes = ::recv(client_fd, buffer, sizeof(buffer), 0);
+    if (received_bytes == -1) {
+        std::perror("recv");
+        exit_status = 1;
+    } else if (received_bytes > 0) {
+        std::cout.write(buffer, received_bytes);
+    }
+
     if (::close(client_fd) == -1) {
         std::perror("close client");
         exit_status = 1;
