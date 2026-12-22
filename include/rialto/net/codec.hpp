@@ -22,6 +22,12 @@ struct NewLimitFields {
     std::uint32_t quantity;
 };
 
+struct NewMarketFields {
+    std::uint64_t order_id;
+    std::uint8_t wire_side;
+    std::uint32_t quantity;
+};
+
 namespace detail {
 
 inline constexpr std::size_t header_size = 4;
@@ -121,6 +127,22 @@ constexpr std::array<std::uint8_t, detail::new_market_frame_size> encodeNewMarke
     detail::writeBigEndian(next_field, quantity, 4);
 
     return frame;
+}
+
+constexpr std::optional<NewMarketFields> decodeNewMarket(std::span<const std::uint8_t> bytes) noexcept {
+    const auto header = decodeHeader(bytes);
+    if (!header || header->type != detail::new_market_type ||
+        header->total_length != detail::new_market_frame_size ||
+        bytes.size() != detail::new_market_frame_size) {
+        return std::nullopt;
+    }
+
+    const auto body = bytes.subspan(detail::header_size);
+    return NewMarketFields{
+        .order_id = detail::readBigEndian(body.subspan(0, 8)),
+        .wire_side = body[8],
+        .quantity = static_cast<std::uint32_t>(detail::readBigEndian(body.subspan(9, 4))),
+    };
 }
 
 } // namespace rialto::net

@@ -12,6 +12,7 @@ namespace {
 
 using rialto::net::decodeHeader;
 using rialto::net::decodeNewLimit;
+using rialto::net::decodeNewMarket;
 using rialto::net::encodeHeader;
 using rialto::net::encodeNewLimit;
 using rialto::net::encodeNewMarket;
@@ -34,6 +35,12 @@ constexpr NewLimitBytes golden_sell{
     0x01,
     0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80,
     0x89, 0xAB, 0xCD, 0xEF,
+};
+constexpr std::array<std::uint8_t, 17> golden_market_sell{
+    0x00, 0x11, 0x01, 0x02,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
+    0x01,
+    0x00, 0x00, 0x00, 0x0A,
 };
 
 bool expect(bool condition, const char* message) {
@@ -146,14 +153,35 @@ bool testNewLimitWireFieldRoundTrips() {
 }
 
 bool testNewMarketGoldenFrame() {
-    constexpr std::array<std::uint8_t, 17> golden_market_sell{
-        0x00, 0x11, 0x01, 0x02,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
-        0x01,
-        0x00, 0x00, 0x00, 0x0A,
-    };
+    const auto decoded = decodeNewMarket(golden_market_sell);
     return expect(encodeNewMarket(1, 1, 10) == golden_market_sell,
-                  "Encoded NEW_MARKET sell differs from the expected bytes.");
+                  "Encoded NEW_MARKET sell differs from the expected bytes.") &&
+           expect(decoded && decoded->order_id == 1 && decoded->wire_side == 1 && decoded->quantity == 10,
+                  "Decoded NEW_MARKET sell differs from the expected fields.");
+}
+
+bool testNewMarketMalformedFrames() {
+    const std::span<const std::uint8_t> bytes{golden_market_sell};
+    for (std::size_t size = 0; size < bytes.size(); ++size) {
+        if (decodeNewMarket(bytes.first(size))) {
+            std::cerr << "Accepted a NEW_MARKET prefix of " << size << " bytes.\n";
+            return false;
+        }
+    }
+
+    auto wrong_type = golden_market_sell;
+    wrong_type[3] = 0x01;
+    auto wrong_length = golden_market_sell;
+    wrong_length[1] = 18;
+    auto wrong_version = golden_market_sell;
+    wrong_version[2] = 2;
+    std::array<std::uint8_t, golden_market_sell.size() + 1> with_trailing_byte{};
+    std::copy(golden_market_sell.begin(), golden_market_sell.end(), with_trailing_byte.begin());
+
+    return expect(!decodeNewMarket(wrong_type), "Accepted a NEW_LIMIT type as NEW_MARKET.") &&
+           expect(!decodeNewMarket(wrong_length), "Accepted a NEW_MARKET with a declared length of 18.") &&
+           expect(!decodeNewMarket(wrong_version), "Accepted a NEW_MARKET with version 2.") &&
+           expect(!decodeNewMarket(with_trailing_byte), "Accepted an extra byte after a NEW_MARKET frame.");
 }
 
 } // namespace
@@ -165,8 +193,10 @@ int main() {
     const bool malformed_frames_passed = testNewLimitMalformedFrames();
     const bool round_trips_passed = testNewLimitWireFieldRoundTrips();
     const bool market_golden_frame_passed = testNewMarketGoldenFrame();
+    const bool market_malformed_frames_passed = testNewMarketMalformedFrames();
     if (!valid_headers_passed || !malformed_headers_passed || !golden_frames_passed ||
-        !malformed_frames_passed || !round_trips_passed || !market_golden_frame_passed) {
+        !malformed_frames_passed || !round_trips_passed || !market_golden_frame_passed ||
+        !market_malformed_frames_passed) {
         return 1;
     }
     return 0;
