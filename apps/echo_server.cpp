@@ -1,3 +1,4 @@
+#include <cstddef>
 #include <cstdio>
 #include <iostream>
 
@@ -57,7 +58,21 @@ int main() {
         std::perror("recv");
         exit_status = 1;
     } else if (received_bytes > 0) {
-        std::cout.write(buffer, received_bytes);
+        const auto echo_size = static_cast<std::size_t>(received_bytes);
+        std::size_t sent_bytes = 0;
+        while (sent_bytes < echo_size) {
+            const auto sent = ::send(client_fd, buffer + sent_bytes, echo_size - sent_bytes, MSG_NOSIGNAL);
+            if (sent <= 0) {
+                if (sent == -1) {
+                    std::perror("send");
+                } else {
+                    std::cerr << "send made no progress\n";
+                }
+                exit_status = 1;
+                break;
+            }
+            sent_bytes += static_cast<std::size_t>(sent);
+        }
     }
 
     if (::close(client_fd) == -1) {
