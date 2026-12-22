@@ -25,7 +25,14 @@ int main() {
         return 1;
     }
 
-    std::cout << "Bound to 127.0.0.1:" << port << '\n';
+    constexpr int backlog = 8;
+    if (::listen(socket_fd, backlog) == -1) {
+        std::perror("listen");
+        ::close(socket_fd);
+        return 1;
+    }
+
+    std::cout << "Listening on 127.0.0.1:" << port << '\n';
 
     if (::close(socket_fd) == -1) {
         std::perror("close");
