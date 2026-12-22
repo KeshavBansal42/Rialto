@@ -32,12 +32,26 @@ int main() {
         return 1;
     }
 
-    std::cout << "Listening on 127.0.0.1:" << port << '\n';
+    std::cout << "Listening on 127.0.0.1:" << port << std::endl;
 
-    if (::close(socket_fd) == -1) {
-        std::perror("close");
+    const int client_fd = ::accept(socket_fd, nullptr, nullptr);
+    if (client_fd == -1) {
+        std::perror("accept");
+        ::close(socket_fd);
         return 1;
     }
 
-    return 0;
+    std::cout << "Client connected\n";
+
+    int exit_status = 0;
+    if (::close(client_fd) == -1) {
+        std::perror("close client");
+        exit_status = 1;
+    }
+    if (::close(socket_fd) == -1) {
+        std::perror("close listener");
+        exit_status = 1;
+    }
+
+    return exit_status;
 }
