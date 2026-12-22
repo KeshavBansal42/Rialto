@@ -37,6 +37,8 @@ inline constexpr std::uint16_t new_limit_frame_size = 25;
 inline constexpr std::uint8_t new_limit_type = 0x01;
 inline constexpr std::uint16_t new_market_frame_size = 17;
 inline constexpr std::uint8_t new_market_type = 0x02;
+inline constexpr std::uint16_t cancel_frame_size = 12;
+inline constexpr std::uint8_t cancel_type = 0x03;
 
 constexpr std::uint8_t* writeBigEndian(std::uint8_t* output, std::uint64_t value,
                                        std::size_t byte_count) noexcept {
@@ -82,6 +84,20 @@ constexpr std::optional<FrameHeader> decodeHeader(std::span<const std::uint8_t> 
     return FrameHeader{total_length, bytes[2], bytes[3]};
 }
 
+namespace detail {
+
+constexpr bool isExactFrame(std::span<const std::uint8_t> bytes, std::uint16_t expected_size,
+                            std::uint8_t expected_type) noexcept {
+    if (bytes.size() != expected_size) {
+        return false;
+    }
+
+    const auto header = decodeHeader(bytes);
+    return header && header->total_length == expected_size && header->type == expected_type;
+}
+
+} // namespace detail
+
 constexpr std::array<std::uint8_t, detail::new_limit_frame_size> encodeNewLimit(
     std::uint64_t order_id, std::uint8_t wire_side, std::uint64_t price_ticks,
     std::uint32_t quantity) noexcept {
@@ -99,10 +115,7 @@ constexpr std::array<std::uint8_t, detail::new_limit_frame_size> encodeNewLimit(
 }
 
 constexpr std::optional<NewLimitFields> decodeNewLimit(std::span<const std::uint8_t> bytes) noexcept {
-    const auto header = decodeHeader(bytes);
-    if (!header || header->type != detail::new_limit_type ||
-        header->total_length != detail::new_limit_frame_size ||
-        bytes.size() != detail::new_limit_frame_size) {
+    if (!detail::isExactFrame(bytes, detail::new_limit_frame_size, detail::new_limit_type)) {
         return std::nullopt;
     }
 
@@ -130,10 +143,7 @@ constexpr std::array<std::uint8_t, detail::new_market_frame_size> encodeNewMarke
 }
 
 constexpr std::optional<NewMarketFields> decodeNewMarket(std::span<const std::uint8_t> bytes) noexcept {
-    const auto header = decodeHeader(bytes);
-    if (!header || header->type != detail::new_market_type ||
-        header->total_length != detail::new_market_frame_size ||
-        bytes.size() != detail::new_market_frame_size) {
+    if (!detail::isExactFrame(bytes, detail::new_market_frame_size, detail::new_market_type)) {
         return std::nullopt;
     }
 
@@ -143,6 +153,24 @@ constexpr std::optional<NewMarketFields> decodeNewMarket(std::span<const std::ui
         .wire_side = body[8],
         .quantity = static_cast<std::uint32_t>(detail::readBigEndian(body.subspan(9, 4))),
     };
+}
+
+constexpr std::array<std::uint8_t, detail::cancel_frame_size> encodeCancel(
+    std::uint64_t order_id) noexcept {
+    std::array<std::uint8_t, detail::cancel_frame_size> frame{};
+    const auto header = encodeHeader(detail::cancel_frame_size, detail::cancel_type);
+
+    auto* body = std::copy(header.begin(), header.end(), frame.data());
+    detail::writeBigEndian(body, order_id, 8);
+    return frame;
+}
+
+constexpr std::optional<std::uint64_t> decodeCancel(std::span<const std::uint8_t> bytes) noexcept {
+    if (!detail::isExactFrame(bytes, detail::cancel_frame_size, detail::cancel_type)) {
+        return std::nullopt;
+    }
+
+    return detail::readBigEndian(bytes.subspan(detail::header_size));
 }
 
 } // namespace rialto::net

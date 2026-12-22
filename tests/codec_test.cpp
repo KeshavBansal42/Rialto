@@ -10,9 +10,11 @@
 
 namespace {
 
+using rialto::net::decodeCancel;
 using rialto::net::decodeHeader;
 using rialto::net::decodeNewLimit;
 using rialto::net::decodeNewMarket;
+using rialto::net::encodeCancel;
 using rialto::net::encodeHeader;
 using rialto::net::encodeNewLimit;
 using rialto::net::encodeNewMarket;
@@ -41,6 +43,10 @@ constexpr std::array<std::uint8_t, 17> golden_market_sell{
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
     0x01,
     0x00, 0x00, 0x00, 0x0A,
+};
+constexpr std::array<std::uint8_t, 12> golden_cancel{
+    0x00, 0x0C, 0x01, 0x03,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
 };
 
 bool expect(bool condition, const char* message) {
@@ -184,6 +190,40 @@ bool testNewMarketMalformedFrames() {
            expect(!decodeNewMarket(with_trailing_byte), "Accepted an extra byte after a NEW_MARKET frame.");
 }
 
+bool testCancelGoldenFrame() {
+    const auto order_id = decodeCancel(golden_cancel);
+    constexpr std::uint64_t wide_order_id = 0xFEDCBA9876543210ULL;
+    const auto round_trip = decodeCancel(encodeCancel(wide_order_id));
+
+    return expect(encodeCancel(1) == golden_cancel, "Encoded CANCEL differs from the expected bytes.") &&
+           expect(order_id && *order_id == 1, "Decoded CANCEL differs from the expected order ID.") &&
+           expect(round_trip && *round_trip == wide_order_id, "CANCEL round trip changed a 64-bit order ID.");
+}
+
+bool testCancelMalformedFrames() {
+    const std::span<const std::uint8_t> bytes{golden_cancel};
+    for (std::size_t size = 0; size < bytes.size(); ++size) {
+        if (decodeCancel(bytes.first(size))) {
+            std::cerr << "Accepted a CANCEL prefix of " << size << " bytes.\n";
+            return false;
+        }
+    }
+
+    auto hello = golden_cancel;
+    hello[3] = 0x80;
+    auto wrong_length = golden_cancel;
+    wrong_length[1] = 13;
+    auto wrong_version = golden_cancel;
+    wrong_version[2] = 2;
+    std::array<std::uint8_t, golden_cancel.size() + 1> with_trailing_byte{};
+    std::copy(golden_cancel.begin(), golden_cancel.end(), with_trailing_byte.begin());
+
+    return expect(!decodeCancel(hello), "Accepted a same-length HELLO as CANCEL.") &&
+           expect(!decodeCancel(wrong_length), "Accepted a CANCEL with a declared length of 13.") &&
+           expect(!decodeCancel(wrong_version), "Accepted a CANCEL with version 2.") &&
+           expect(!decodeCancel(with_trailing_byte), "Accepted an extra byte after a CANCEL frame.");
+}
+
 } // namespace
 
 int main() {
@@ -194,9 +234,11 @@ int main() {
     const bool round_trips_passed = testNewLimitWireFieldRoundTrips();
     const bool market_golden_frame_passed = testNewMarketGoldenFrame();
     const bool market_malformed_frames_passed = testNewMarketMalformedFrames();
+    const bool cancel_golden_frame_passed = testCancelGoldenFrame();
+    const bool cancel_malformed_frames_passed = testCancelMalformedFrames();
     if (!valid_headers_passed || !malformed_headers_passed || !golden_frames_passed ||
         !malformed_frames_passed || !round_trips_passed || !market_golden_frame_passed ||
-        !market_malformed_frames_passed) {
+        !market_malformed_frames_passed || !cancel_golden_frame_passed || !cancel_malformed_frames_passed) {
         return 1;
     }
     return 0;
