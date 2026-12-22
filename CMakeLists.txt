@@ -11,6 +11,9 @@ add_executable(order_book_bench benchmarks/order_book_bench.cpp)
 target_compile_features(order_book_bench PRIVATE cxx_std_20)
 target_include_directories(order_book_bench PRIVATE include)
 
+add_executable(echo_server apps/echo_server.cpp)
+target_compile_features(echo_server PRIVATE cxx_std_20)
+
 include(CTest)
 
 if(BUILD_TESTING)
