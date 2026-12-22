@@ -1,5 +1,7 @@
 #pragma once
 
+#include <utility>
+
 #include <unistd.h>
 
 namespace rialto {
@@ -16,6 +18,8 @@ public:
 
     SocketFd(const SocketFd&) = delete;
     SocketFd& operator=(const SocketFd&) = delete;
+
+    SocketFd(SocketFd&& other) noexcept : fd_(std::exchange(other.fd_, -1)) {}
 
     int get() const noexcept {
         return fd_;
