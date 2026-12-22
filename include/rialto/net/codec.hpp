@@ -15,11 +15,20 @@ struct FrameHeader {
     std::uint8_t type;
 };
 
+struct NewLimitFields {
+    std::uint64_t order_id;
+    std::uint8_t wire_side;
+    std::uint64_t price_ticks;
+    std::uint32_t quantity;
+};
+
 namespace detail {
 
 inline constexpr std::size_t header_size = 4;
 inline constexpr std::uint16_t max_frame_size = 256;
 inline constexpr std::uint8_t protocol_version = 1;
+inline constexpr std::uint16_t new_limit_frame_size = 25;
+inline constexpr std::uint8_t new_limit_type = 0x01;
 
 constexpr std::uint8_t* writeBigEndian(std::uint8_t* output, std::uint64_t value,
                                        std::size_t byte_count) noexcept {
@@ -28,6 +37,14 @@ constexpr std::uint8_t* writeBigEndian(std::uint8_t* output, std::uint64_t value
         value >>= 8;
     }
     return output + byte_count;
+}
+
+constexpr std::uint64_t readBigEndian(std::span<const std::uint8_t> bytes) noexcept {
+    std::uint64_t value = 0;
+    for (const auto byte : bytes) {
+        value = (value << 8) | byte;
+    }
+    return value;
 }
 
 } // namespace detail
@@ -57,13 +74,11 @@ constexpr std::optional<FrameHeader> decodeHeader(std::span<const std::uint8_t> 
     return FrameHeader{total_length, bytes[2], bytes[3]};
 }
 
-constexpr std::array<std::uint8_t, 25> encodeNewLimit(
+constexpr std::array<std::uint8_t, detail::new_limit_frame_size> encodeNewLimit(
     std::uint64_t order_id, std::uint8_t wire_side, std::uint64_t price_ticks,
     std::uint32_t quantity) noexcept {
-    constexpr std::uint16_t frame_size = 25;
-    constexpr std::uint8_t new_limit_type = 0x01;
-    std::array<std::uint8_t, frame_size> frame{};
-    const auto header = encodeHeader(frame_size, new_limit_type);
+    std::array<std::uint8_t, detail::new_limit_frame_size> frame{};
+    const auto header = encodeHeader(detail::new_limit_frame_size, detail::new_limit_type);
 
     auto* next_field = std::copy(header.begin(), header.end(), frame.data());
     next_field = detail::writeBigEndian(next_field, order_id, 8);
@@ -73,6 +88,23 @@ constexpr std::array<std::uint8_t, 25> encodeNewLimit(
     detail::writeBigEndian(next_field, quantity, 4);
 
     return frame;
+}
+
+constexpr std::optional<NewLimitFields> decodeNewLimit(std::span<const std::uint8_t> bytes) noexcept {
+    const auto header = decodeHeader(bytes);
+    if (!header || header->type != detail::new_limit_type ||
+        header->total_length != detail::new_limit_frame_size ||
+        bytes.size() != detail::new_limit_frame_size) {
+        return std::nullopt;
+    }
+
+    const auto body = bytes.subspan(detail::header_size);
+    return NewLimitFields{
+        .order_id = detail::readBigEndian(body.subspan(0, 8)),
+        .wire_side = body[8],
+        .price_ticks = detail::readBigEndian(body.subspan(9, 8)),
+        .quantity = static_cast<std::uint32_t>(detail::readBigEndian(body.subspan(17, 4))),
+    };
 }
 
 } // namespace rialto::net
