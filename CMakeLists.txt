@@ -14,6 +14,9 @@ target_include_directories(order_book_bench PRIVATE include)
 add_executable(echo_server apps/echo_server.cpp)
 target_compile_features(echo_server PRIVATE cxx_std_20)
 
+add_executable(echo_client apps/echo_client.cpp)
+target_compile_features(echo_client PRIVATE cxx_std_20)
+
 include(CTest)
 
 if(BUILD_TESTING)
