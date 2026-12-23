@@ -223,6 +223,14 @@ namespace rialto
             return order_index_.contains(key);
         }
 
+        std::optional<LimitOrder> restingOrder(const OrderKey& key) const {
+            const auto location = order_index_.find(key);
+            if (location == order_index_.end()) {
+                return std::nullopt;
+            }
+            return *location->second.order_it;
+        }
+
         bool wouldCross(const LimitOrder& order) const {
             if(order.side == Side::Buy) {
                 auto best_ask = bestAsk();
