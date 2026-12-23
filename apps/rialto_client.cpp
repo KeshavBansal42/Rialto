@@ -15,6 +15,7 @@
 
 #include "rialto/net/codec.hpp"
 #include "rialto/net/framing.hpp"
+#include "rialto/net/socket_io.hpp"
 
 namespace {
 
@@ -86,5 +87,9 @@ int main() {
     }
 
     std::cout << "Client ID: " << *client_id << '\n';
+    constexpr auto order = rialto::net::encodeNewLimit(1, 0, 100, 10);
+    if (!rialto::net::sendAll(client_socket.get(), order)) {
+        return 1;
+    }
     return 0;
 }

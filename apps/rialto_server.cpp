@@ -15,6 +15,7 @@
 
 #include "rialto/net/codec.hpp"
 #include "rialto/net/framing.hpp"
+#include "rialto/net/socket_io.hpp"
 
 namespace {
 
@@ -133,22 +134,8 @@ int main() {
 
     constexpr std::uint64_t client_id = 1;
     constexpr auto hello = rialto::net::encodeHello(client_id);
-    std::size_t sent_bytes = 0;
-    while (sent_bytes < hello.size()) {
-        const auto sent = ::send(client.get(), hello.data() + sent_bytes, hello.size() - sent_bytes,
-                                 MSG_NOSIGNAL);
-        if (sent == -1) {
-            if (errno == EINTR) {
-                continue;
-            }
-            std::perror("send");
-            return 1;
-        }
-        if (sent == 0) {
-            std::cerr << "send made no progress\n";
-            return 1;
-        }
-        sent_bytes += static_cast<std::size_t>(sent);
+    if (!rialto::net::sendAll(client.get(), hello)) {
+        return 1;
     }
 
     return receiveRequest(client.get());
