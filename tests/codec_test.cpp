@@ -17,13 +17,16 @@ using rialto::net::decodeHeader;
 using rialto::net::decodeHello;
 using rialto::net::decodeNewLimit;
 using rialto::net::decodeNewMarket;
+using rialto::net::decodeRejected;
 using rialto::net::encodeAccepted;
 using rialto::net::encodeCancel;
 using rialto::net::encodeHeader;
 using rialto::net::encodeHello;
 using rialto::net::encodeNewLimit;
 using rialto::net::encodeNewMarket;
+using rialto::net::encodeRejected;
 using rialto::net::NewLimitFields;
+using rialto::net::RejectedFields;
 
 using HeaderBytes = std::array<std::uint8_t, 4>;
 using NewLimitBytes = std::array<std::uint8_t, 25>;
@@ -62,6 +65,13 @@ constexpr std::array<std::uint8_t, 28> golden_accepted{
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04,
+};
+constexpr std::array<std::uint8_t, 30> golden_rejected{
+    0x00, 0x1E, 0x01, 0x82,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04,
+    0x00, 0x01,
 };
 
 bool expect(bool condition, const char* message) {
@@ -308,6 +318,47 @@ bool testAcceptedMalformedFrames() {
            expect(!decodeAccepted(with_trailing_byte), "Accepted an extra byte after an ACCEPTED frame.");
 }
 
+bool testRejectedGoldenFrame() {
+    const auto decoded = decodeRejected(golden_rejected);
+    constexpr RejectedFields wide{0x0123456789ABCDEFULL, 0xFEDCBA9876543210ULL, 0x89ABCDEF01234567ULL, 0xABCD};
+    const auto round_trip = decodeRejected(
+        encodeRejected(wide.command_sequence, wide.event_sequence, wide.order_id, wide.reason));
+
+    return expect(encodeRejected(2, 3, 4, 1) == golden_rejected,
+                  "Encoded REJECTED differs from the expected bytes.") &&
+           expect(decoded && decoded->command_sequence == 2 && decoded->event_sequence == 3 &&
+                      decoded->order_id == 4 && decoded->reason == 1,
+                  "Decoded REJECTED differs from the expected fields.") &&
+           expect(round_trip && round_trip->command_sequence == wide.command_sequence &&
+                      round_trip->event_sequence == wide.event_sequence && round_trip->order_id == wide.order_id &&
+                      round_trip->reason == wide.reason,
+                  "REJECTED round trip changed a raw field.");
+}
+
+bool testRejectedMalformedFrames() {
+    const std::span<const std::uint8_t> bytes{golden_rejected};
+    for (std::size_t size = 0; size < bytes.size(); ++size) {
+        if (decodeRejected(bytes.first(size))) {
+            std::cerr << "Accepted a REJECTED prefix of " << size << " bytes.\n";
+            return false;
+        }
+    }
+
+    auto wrong_type = golden_rejected;
+    wrong_type[3] = 0x81;
+    auto wrong_length = golden_rejected;
+    wrong_length[1] = 31;
+    auto wrong_version = golden_rejected;
+    wrong_version[2] = 2;
+    std::array<std::uint8_t, golden_rejected.size() + 1> with_trailing_byte{};
+    std::copy(golden_rejected.begin(), golden_rejected.end(), with_trailing_byte.begin());
+
+    return expect(!decodeRejected(wrong_type), "Accepted an ACCEPTED type as REJECTED.") &&
+           expect(!decodeRejected(wrong_length), "Accepted a REJECTED with a declared length of 31.") &&
+           expect(!decodeRejected(wrong_version), "Accepted a REJECTED with version 2.") &&
+           expect(!decodeRejected(with_trailing_byte), "Accepted an extra byte after a REJECTED frame.");
+}
+
 } // namespace
 
 int main() {
@@ -324,11 +375,14 @@ int main() {
     const bool hello_malformed_frames_passed = testHelloMalformedFrames();
     const bool accepted_golden_frame_passed = testAcceptedGoldenFrame();
     const bool accepted_malformed_frames_passed = testAcceptedMalformedFrames();
+    const bool rejected_golden_frame_passed = testRejectedGoldenFrame();
+    const bool rejected_malformed_frames_passed = testRejectedMalformedFrames();
     if (!valid_headers_passed || !malformed_headers_passed || !golden_frames_passed ||
         !malformed_frames_passed || !round_trips_passed || !market_golden_frame_passed ||
         !market_malformed_frames_passed || !cancel_golden_frame_passed || !cancel_malformed_frames_passed ||
         !hello_golden_frame_passed || !hello_malformed_frames_passed ||
-        !accepted_golden_frame_passed || !accepted_malformed_frames_passed) {
+        !accepted_golden_frame_passed || !accepted_malformed_frames_passed ||
+        !rejected_golden_frame_passed || !rejected_malformed_frames_passed) {
         return 1;
     }
     return 0;

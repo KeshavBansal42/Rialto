@@ -34,6 +34,13 @@ struct AcceptedFields {
     std::uint64_t order_id;
 };
 
+struct RejectedFields {
+    std::uint64_t command_sequence;
+    std::uint64_t event_sequence;
+    std::uint64_t order_id;
+    std::uint16_t reason;
+};
+
 namespace detail {
 
 inline constexpr std::size_t header_size = 4;
@@ -49,6 +56,8 @@ inline constexpr std::uint16_t hello_frame_size = 12;
 inline constexpr std::uint8_t hello_type = 0x80;
 inline constexpr std::uint16_t accepted_frame_size = 28;
 inline constexpr std::uint8_t accepted_type = 0x81;
+inline constexpr std::uint16_t rejected_frame_size = 30;
+inline constexpr std::uint8_t rejected_type = 0x82;
 
 constexpr std::uint8_t* writeBigEndian(std::uint8_t* output, std::uint64_t value,
                                        std::size_t byte_count) noexcept {
@@ -223,6 +232,34 @@ constexpr std::optional<AcceptedFields> decodeAccepted(std::span<const std::uint
         .command_sequence = detail::readBigEndian(body.subspan(0, 8)),
         .event_sequence = detail::readBigEndian(body.subspan(8, 8)),
         .order_id = detail::readBigEndian(body.subspan(16, 8)),
+    };
+}
+
+constexpr std::array<std::uint8_t, detail::rejected_frame_size> encodeRejected(
+    std::uint64_t command_sequence, std::uint64_t event_sequence, std::uint64_t order_id,
+    std::uint16_t reason) noexcept {
+    std::array<std::uint8_t, detail::rejected_frame_size> frame{};
+    const auto header = encodeHeader(detail::rejected_frame_size, detail::rejected_type);
+
+    auto* next_field = std::copy(header.begin(), header.end(), frame.data());
+    next_field = detail::writeBigEndian(next_field, command_sequence, 8);
+    next_field = detail::writeBigEndian(next_field, event_sequence, 8);
+    next_field = detail::writeBigEndian(next_field, order_id, 8);
+    detail::writeBigEndian(next_field, reason, 2);
+    return frame;
+}
+
+constexpr std::optional<RejectedFields> decodeRejected(std::span<const std::uint8_t> bytes) noexcept {
+    if (!detail::isExactFrame(bytes, detail::rejected_frame_size, detail::rejected_type)) {
+        return std::nullopt;
+    }
+
+    const auto body = bytes.subspan(detail::header_size);
+    return RejectedFields{
+        .command_sequence = detail::readBigEndian(body.subspan(0, 8)),
+        .event_sequence = detail::readBigEndian(body.subspan(8, 8)),
+        .order_id = detail::readBigEndian(body.subspan(16, 8)),
+        .reason = static_cast<std::uint16_t>(detail::readBigEndian(body.subspan(24, 2))),
     };
 }
 
