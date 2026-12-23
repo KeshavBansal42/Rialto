@@ -1,16 +1,91 @@
 #include "socket_fd.hpp"
 
+#include <array>
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <iostream>
+#include <span>
+#include <variant>
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 
 #include "rialto/net/codec.hpp"
+#include "rialto/net/framing.hpp"
+
+namespace {
+
+const char* sideName(std::uint8_t wire_side) {
+    switch (wire_side) {
+        case 0: return "buy";
+        case 1: return "sell";
+        default: return "invalid";
+    }
+}
+
+void printRequest(const rialto::net::Request& request) {
+    if (const auto* limit = std::get_if<rialto::net::NewLimitFields>(&request)) {
+        std::cout << "NEW_LIMIT order_id=" << limit->order_id << " side=" << sideName(limit->wire_side)
+                  << " price_ticks=" << limit->price_ticks << " quantity=" << limit->quantity << '\n';
+    } else if (const auto* market = std::get_if<rialto::net::NewMarketFields>(&request)) {
+        std::cout << "NEW_MARKET order_id=" << market->order_id << " side=" << sideName(market->wire_side)
+                  << " quantity=" << market->quantity << '\n';
+    } else {
+        const auto& cancel = std::get<rialto::net::CancelFields>(request);
+        std::cout << "CANCEL order_id=" << cancel.order_id << '\n';
+    }
+}
+
+int receiveRequest(int socket_fd) {
+    rialto::net::ReceiveBuffer buffer;
+    std::array<std::uint8_t, 256> incoming;
+    while (true) {
+        const auto received = ::recv(socket_fd, incoming.data(), incoming.size(), 0);
+        if (received == -1) {
+            if (errno == EINTR) {
+                continue;
+            }
+            std::perror("recv");
+            return 1;
+        }
+        if (received == 0) {
+            if (buffer.bytes().empty()) {
+                return 0;
+            }
+            std::cerr << "Client closed before sending a complete request.\n";
+            return 1;
+        }
+
+        const std::span<const std::uint8_t> received_bytes{
+            incoming.data(), static_cast<std::size_t>(received)};
+        if (!buffer.append(received_bytes)) {
+            std::cerr << "Receive buffer is full.\n";
+            return 1;
+        }
+
+        const auto frame = rialto::net::peekFrame(buffer.bytes());
+        if (frame.status == rialto::net::FrameStatus::NeedMore) {
+            continue;
+        }
+        if (frame.status == rialto::net::FrameStatus::InvalidHeader) {
+            std::cerr << "Invalid request header.\n";
+            return 1;
+        }
+
+        const auto request = rialto::net::decodeRequest(buffer.bytes().first(frame.frame_size));
+        if (!request) {
+            std::cerr << "Invalid client request.\n";
+            return 1;
+        }
+        printRequest(*request);
+        return 0;
+    }
+}
+
+} // namespace
 
 int main() {
     const rialto::SocketFd listener(::socket(AF_INET, SOCK_STREAM, 0));
@@ -76,5 +151,5 @@ int main() {
         sent_bytes += static_cast<std::size_t>(sent);
     }
 
-    return 0;
+    return receiveRequest(client.get());
 }
