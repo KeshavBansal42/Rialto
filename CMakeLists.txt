@@ -17,6 +17,10 @@ target_compile_features(echo_server PRIVATE cxx_std_20)
 add_executable(echo_client apps/echo_client.cpp)
 target_compile_features(echo_client PRIVATE cxx_std_20)
 
+add_executable(rialto_server apps/rialto_server.cpp)
+target_compile_features(rialto_server PRIVATE cxx_std_20)
+target_include_directories(rialto_server PRIVATE include)
+
 include(CTest)
 
 if(BUILD_TESTING)
