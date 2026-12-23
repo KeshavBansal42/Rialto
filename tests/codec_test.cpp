@@ -11,8 +11,10 @@
 namespace {
 
 using rialto::net::AcceptedFields;
+using rialto::net::CancelledFields;
 using rialto::net::decodeAccepted;
 using rialto::net::decodeCancel;
+using rialto::net::decodeCancelled;
 using rialto::net::decodeFill;
 using rialto::net::decodeHeader;
 using rialto::net::decodeHello;
@@ -21,6 +23,7 @@ using rialto::net::decodeNewMarket;
 using rialto::net::decodeRejected;
 using rialto::net::encodeAccepted;
 using rialto::net::encodeCancel;
+using rialto::net::encodeCancelled;
 using rialto::net::encodeFill;
 using rialto::net::encodeHeader;
 using rialto::net::encodeHello;
@@ -85,6 +88,14 @@ constexpr std::array<std::uint8_t, 52> golden_fill{
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x64,
     0x00, 0x00, 0x00, 0x06,
     0x00, 0x00, 0x00, 0x07,
+};
+constexpr std::array<std::uint8_t, 34> golden_cancelled{
+    0x00, 0x22, 0x01, 0x84,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04,
+    0x00, 0x00, 0x00, 0x0A,
+    0x00, 0x06,
 };
 
 bool expect(bool condition, const char* message) {
@@ -424,6 +435,53 @@ bool testFillMalformedFrames() {
            expect(!decodeFill(with_trailing_byte), "Accepted an extra byte after a FILL frame.");
 }
 
+bool testCancelledGoldenFrame() {
+    const auto decoded = decodeCancelled(golden_cancelled);
+    constexpr CancelledFields wide{
+        .command_sequence = 0x0123456789ABCDEFULL,
+        .event_sequence = 0xFEDCBA9876543210ULL,
+        .order_id = 0x89ABCDEF01234567ULL,
+        .cancelled_quantity = 0xFEDCBA98U,
+        .reason = 0xABCD,
+    };
+    const auto round_trip = decodeCancelled(encodeCancelled(
+        wide.command_sequence, wide.event_sequence, wide.order_id, wide.cancelled_quantity, wide.reason));
+
+    return expect(encodeCancelled(2, 3, 4, 10, 6) == golden_cancelled,
+                  "Encoded CANCELLED differs from the expected bytes.") &&
+           expect(decoded && decoded->command_sequence == 2 && decoded->event_sequence == 3 &&
+                      decoded->order_id == 4 && decoded->cancelled_quantity == 10 && decoded->reason == 6,
+                  "Decoded CANCELLED differs from the expected fields.") &&
+           expect(round_trip && round_trip->command_sequence == wide.command_sequence &&
+                      round_trip->event_sequence == wide.event_sequence && round_trip->order_id == wide.order_id &&
+                      round_trip->cancelled_quantity == wide.cancelled_quantity && round_trip->reason == wide.reason,
+                  "CANCELLED round trip changed a raw field.");
+}
+
+bool testCancelledMalformedFrames() {
+    const std::span<const std::uint8_t> bytes{golden_cancelled};
+    for (std::size_t size = 0; size < bytes.size(); ++size) {
+        if (decodeCancelled(bytes.first(size))) {
+            std::cerr << "Accepted a CANCELLED prefix of " << size << " bytes.\n";
+            return false;
+        }
+    }
+
+    auto wrong_type = golden_cancelled;
+    wrong_type[3] = 0x03;
+    auto wrong_length = golden_cancelled;
+    wrong_length[1] = 35;
+    auto wrong_version = golden_cancelled;
+    wrong_version[2] = 2;
+    std::array<std::uint8_t, golden_cancelled.size() + 1> with_trailing_byte{};
+    std::copy(golden_cancelled.begin(), golden_cancelled.end(), with_trailing_byte.begin());
+
+    return expect(!decodeCancelled(wrong_type), "Accepted a CANCEL type as CANCELLED.") &&
+           expect(!decodeCancelled(wrong_length), "Accepted a CANCELLED with a declared length of 35.") &&
+           expect(!decodeCancelled(wrong_version), "Accepted a CANCELLED with version 2.") &&
+           expect(!decodeCancelled(with_trailing_byte), "Accepted an extra byte after a CANCELLED frame.");
+}
+
 } // namespace
 
 int main() {
@@ -444,13 +502,16 @@ int main() {
     const bool rejected_malformed_frames_passed = testRejectedMalformedFrames();
     const bool fill_golden_frame_passed = testFillGoldenFrame();
     const bool fill_malformed_frames_passed = testFillMalformedFrames();
+    const bool cancelled_golden_frame_passed = testCancelledGoldenFrame();
+    const bool cancelled_malformed_frames_passed = testCancelledMalformedFrames();
     if (!valid_headers_passed || !malformed_headers_passed || !golden_frames_passed ||
         !malformed_frames_passed || !round_trips_passed || !market_golden_frame_passed ||
         !market_malformed_frames_passed || !cancel_golden_frame_passed || !cancel_malformed_frames_passed ||
         !hello_golden_frame_passed || !hello_malformed_frames_passed ||
         !accepted_golden_frame_passed || !accepted_malformed_frames_passed ||
         !rejected_golden_frame_passed || !rejected_malformed_frames_passed ||
-        !fill_golden_frame_passed || !fill_malformed_frames_passed) {
+        !fill_golden_frame_passed || !fill_malformed_frames_passed ||
+        !cancelled_golden_frame_passed || !cancelled_malformed_frames_passed) {
         return 1;
     }
     return 0;

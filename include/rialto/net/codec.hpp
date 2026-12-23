@@ -51,6 +51,14 @@ struct FillFields {
     std::uint32_t remaining;
 };
 
+struct CancelledFields {
+    std::uint64_t command_sequence;
+    std::uint64_t event_sequence;
+    std::uint64_t order_id;
+    std::uint32_t cancelled_quantity;
+    std::uint16_t reason;
+};
+
 namespace detail {
 
 inline constexpr std::size_t header_size = 4;
@@ -70,6 +78,8 @@ inline constexpr std::uint16_t rejected_frame_size = 30;
 inline constexpr std::uint8_t rejected_type = 0x82;
 inline constexpr std::uint16_t fill_frame_size = 52;
 inline constexpr std::uint8_t fill_type = 0x83;
+inline constexpr std::uint16_t cancelled_frame_size = 34;
+inline constexpr std::uint8_t cancelled_type = 0x84;
 
 constexpr std::uint8_t* writeBigEndian(std::uint8_t* output, std::uint64_t value,
                                        std::size_t byte_count) noexcept {
@@ -307,6 +317,36 @@ constexpr std::optional<FillFields> decodeFill(std::span<const std::uint8_t> byt
         .price_ticks = detail::readBigEndian(body.subspan(32, 8)),
         .quantity = static_cast<std::uint32_t>(detail::readBigEndian(body.subspan(40, 4))),
         .remaining = static_cast<std::uint32_t>(detail::readBigEndian(body.subspan(44, 4))),
+    };
+}
+
+constexpr std::array<std::uint8_t, detail::cancelled_frame_size> encodeCancelled(
+    std::uint64_t command_sequence, std::uint64_t event_sequence, std::uint64_t order_id,
+    std::uint32_t cancelled_quantity, std::uint16_t reason) noexcept {
+    std::array<std::uint8_t, detail::cancelled_frame_size> frame{};
+    const auto header = encodeHeader(detail::cancelled_frame_size, detail::cancelled_type);
+
+    auto* next_field = std::copy(header.begin(), header.end(), frame.data());
+    next_field = detail::writeBigEndian(next_field, command_sequence, 8);
+    next_field = detail::writeBigEndian(next_field, event_sequence, 8);
+    next_field = detail::writeBigEndian(next_field, order_id, 8);
+    next_field = detail::writeBigEndian(next_field, cancelled_quantity, 4);
+    detail::writeBigEndian(next_field, reason, 2);
+    return frame;
+}
+
+constexpr std::optional<CancelledFields> decodeCancelled(std::span<const std::uint8_t> bytes) noexcept {
+    if (!detail::isExactFrame(bytes, detail::cancelled_frame_size, detail::cancelled_type)) {
+        return std::nullopt;
+    }
+
+    const auto body = bytes.subspan(detail::header_size);
+    return CancelledFields{
+        .command_sequence = detail::readBigEndian(body.subspan(0, 8)),
+        .event_sequence = detail::readBigEndian(body.subspan(8, 8)),
+        .order_id = detail::readBigEndian(body.subspan(16, 8)),
+        .cancelled_quantity = static_cast<std::uint32_t>(detail::readBigEndian(body.subspan(24, 4))),
+        .reason = static_cast<std::uint16_t>(detail::readBigEndian(body.subspan(28, 2))),
     };
 }
 
