@@ -21,6 +21,10 @@ add_executable(rialto_server apps/rialto_server.cpp)
 target_compile_features(rialto_server PRIVATE cxx_std_20)
 target_include_directories(rialto_server PRIVATE include)
 
+add_executable(rialto_client apps/rialto_client.cpp)
+target_compile_features(rialto_client PRIVATE cxx_std_20)
+target_include_directories(rialto_client PRIVATE include)
+
 include(CTest)
 
 if(BUILD_TESTING)
