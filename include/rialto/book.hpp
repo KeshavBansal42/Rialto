@@ -1,6 +1,7 @@
 #pragma once
 
 #include "types.hpp"
+#include <cstddef>
 #include <optional>
 #include <list>
 #include <map>
@@ -137,6 +138,10 @@ namespace rialto
 
         bool empty() const {
             return bids_.empty() && asks_.empty();
+        }
+
+        std::size_t restingOrderCount() const {
+            return order_index_.size();
         }
 
         bool addOrder(const LimitOrder &order) {
