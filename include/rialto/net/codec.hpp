@@ -28,6 +28,12 @@ struct NewMarketFields {
     std::uint32_t quantity;
 };
 
+struct AcceptedFields {
+    std::uint64_t command_sequence;
+    std::uint64_t event_sequence;
+    std::uint64_t order_id;
+};
+
 namespace detail {
 
 inline constexpr std::size_t header_size = 4;
@@ -41,6 +47,8 @@ inline constexpr std::uint16_t cancel_frame_size = 12;
 inline constexpr std::uint8_t cancel_type = 0x03;
 inline constexpr std::uint16_t hello_frame_size = 12;
 inline constexpr std::uint8_t hello_type = 0x80;
+inline constexpr std::uint16_t accepted_frame_size = 28;
+inline constexpr std::uint8_t accepted_type = 0x81;
 
 constexpr std::uint8_t* writeBigEndian(std::uint8_t* output, std::uint64_t value,
                                        std::size_t byte_count) noexcept {
@@ -191,6 +199,31 @@ constexpr std::optional<std::uint64_t> decodeHello(std::span<const std::uint8_t>
     }
 
     return detail::readBigEndian(bytes.subspan(detail::header_size));
+}
+
+constexpr std::array<std::uint8_t, detail::accepted_frame_size> encodeAccepted(
+    std::uint64_t command_sequence, std::uint64_t event_sequence, std::uint64_t order_id) noexcept {
+    std::array<std::uint8_t, detail::accepted_frame_size> frame{};
+    const auto header = encodeHeader(detail::accepted_frame_size, detail::accepted_type);
+
+    auto* next_field = std::copy(header.begin(), header.end(), frame.data());
+    next_field = detail::writeBigEndian(next_field, command_sequence, 8);
+    next_field = detail::writeBigEndian(next_field, event_sequence, 8);
+    detail::writeBigEndian(next_field, order_id, 8);
+    return frame;
+}
+
+constexpr std::optional<AcceptedFields> decodeAccepted(std::span<const std::uint8_t> bytes) noexcept {
+    if (!detail::isExactFrame(bytes, detail::accepted_frame_size, detail::accepted_type)) {
+        return std::nullopt;
+    }
+
+    const auto body = bytes.subspan(detail::header_size);
+    return AcceptedFields{
+        .command_sequence = detail::readBigEndian(body.subspan(0, 8)),
+        .event_sequence = detail::readBigEndian(body.subspan(8, 8)),
+        .order_id = detail::readBigEndian(body.subspan(16, 8)),
+    };
 }
 
 } // namespace rialto::net

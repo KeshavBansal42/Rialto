@@ -10,11 +10,14 @@
 
 namespace {
 
+using rialto::net::AcceptedFields;
+using rialto::net::decodeAccepted;
 using rialto::net::decodeCancel;
 using rialto::net::decodeHeader;
 using rialto::net::decodeHello;
 using rialto::net::decodeNewLimit;
 using rialto::net::decodeNewMarket;
+using rialto::net::encodeAccepted;
 using rialto::net::encodeCancel;
 using rialto::net::encodeHeader;
 using rialto::net::encodeHello;
@@ -53,6 +56,12 @@ constexpr std::array<std::uint8_t, 12> golden_cancel{
 constexpr std::array<std::uint8_t, 12> golden_hello{
     0x00, 0x0C, 0x01, 0x80,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
+};
+constexpr std::array<std::uint8_t, 28> golden_accepted{
+    0x00, 0x1C, 0x01, 0x81,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04,
 };
 
 bool expect(bool condition, const char* message) {
@@ -260,6 +269,45 @@ bool testHelloMalformedFrames() {
            expect(!decodeHello(with_trailing_byte), "Accepted an extra byte after a HELLO frame.");
 }
 
+bool testAcceptedGoldenFrame() {
+    const auto decoded = decodeAccepted(golden_accepted);
+    constexpr AcceptedFields wide{0x0123456789ABCDEFULL, 0xFEDCBA9876543210ULL, 0x89ABCDEF01234567ULL};
+    const auto round_trip = decodeAccepted(encodeAccepted(wide.command_sequence, wide.event_sequence, wide.order_id));
+
+    return expect(encodeAccepted(2, 3, 4) == golden_accepted,
+                  "Encoded ACCEPTED differs from the expected bytes.") &&
+           expect(decoded && decoded->command_sequence == 2 && decoded->event_sequence == 3 &&
+                      decoded->order_id == 4,
+                  "Decoded ACCEPTED differs from the expected fields.") &&
+           expect(round_trip && round_trip->command_sequence == wide.command_sequence &&
+                      round_trip->event_sequence == wide.event_sequence && round_trip->order_id == wide.order_id,
+                  "ACCEPTED round trip changed a 64-bit field.");
+}
+
+bool testAcceptedMalformedFrames() {
+    const std::span<const std::uint8_t> bytes{golden_accepted};
+    for (std::size_t size = 0; size < bytes.size(); ++size) {
+        if (decodeAccepted(bytes.first(size))) {
+            std::cerr << "Accepted an ACCEPTED prefix of " << size << " bytes.\n";
+            return false;
+        }
+    }
+
+    auto wrong_type = golden_accepted;
+    wrong_type[3] = 0x82;
+    auto wrong_length = golden_accepted;
+    wrong_length[1] = 29;
+    auto wrong_version = golden_accepted;
+    wrong_version[2] = 2;
+    std::array<std::uint8_t, golden_accepted.size() + 1> with_trailing_byte{};
+    std::copy(golden_accepted.begin(), golden_accepted.end(), with_trailing_byte.begin());
+
+    return expect(!decodeAccepted(wrong_type), "Accepted a REJECTED type as ACCEPTED.") &&
+           expect(!decodeAccepted(wrong_length), "Accepted an ACCEPTED with a declared length of 29.") &&
+           expect(!decodeAccepted(wrong_version), "Accepted an ACCEPTED with version 2.") &&
+           expect(!decodeAccepted(with_trailing_byte), "Accepted an extra byte after an ACCEPTED frame.");
+}
+
 } // namespace
 
 int main() {
@@ -274,10 +322,13 @@ int main() {
     const bool cancel_malformed_frames_passed = testCancelMalformedFrames();
     const bool hello_golden_frame_passed = testHelloGoldenFrame();
     const bool hello_malformed_frames_passed = testHelloMalformedFrames();
+    const bool accepted_golden_frame_passed = testAcceptedGoldenFrame();
+    const bool accepted_malformed_frames_passed = testAcceptedMalformedFrames();
     if (!valid_headers_passed || !malformed_headers_passed || !golden_frames_passed ||
         !malformed_frames_passed || !round_trips_passed || !market_golden_frame_passed ||
         !market_malformed_frames_passed || !cancel_golden_frame_passed || !cancel_malformed_frames_passed ||
-        !hello_golden_frame_passed || !hello_malformed_frames_passed) {
+        !hello_golden_frame_passed || !hello_malformed_frames_passed ||
+        !accepted_golden_frame_passed || !accepted_malformed_frames_passed) {
         return 1;
     }
     return 0;
