@@ -59,6 +59,13 @@ struct CancelledFields {
     std::uint16_t reason;
 };
 
+struct RestedFields {
+    std::uint64_t command_sequence;
+    std::uint64_t event_sequence;
+    std::uint64_t order_id;
+    std::uint32_t remaining;
+};
+
 namespace detail {
 
 inline constexpr std::size_t header_size = 4;
@@ -80,6 +87,8 @@ inline constexpr std::uint16_t fill_frame_size = 52;
 inline constexpr std::uint8_t fill_type = 0x83;
 inline constexpr std::uint16_t cancelled_frame_size = 34;
 inline constexpr std::uint8_t cancelled_type = 0x84;
+inline constexpr std::uint16_t rested_frame_size = 32;
+inline constexpr std::uint8_t rested_type = 0x85;
 
 constexpr std::uint8_t* writeBigEndian(std::uint8_t* output, std::uint64_t value,
                                        std::size_t byte_count) noexcept {
@@ -347,6 +356,34 @@ constexpr std::optional<CancelledFields> decodeCancelled(std::span<const std::ui
         .order_id = detail::readBigEndian(body.subspan(16, 8)),
         .cancelled_quantity = static_cast<std::uint32_t>(detail::readBigEndian(body.subspan(24, 4))),
         .reason = static_cast<std::uint16_t>(detail::readBigEndian(body.subspan(28, 2))),
+    };
+}
+
+constexpr std::array<std::uint8_t, detail::rested_frame_size> encodeRested(
+    std::uint64_t command_sequence, std::uint64_t event_sequence, std::uint64_t order_id,
+    std::uint32_t remaining) noexcept {
+    std::array<std::uint8_t, detail::rested_frame_size> frame{};
+    const auto header = encodeHeader(detail::rested_frame_size, detail::rested_type);
+
+    auto* next_field = std::copy(header.begin(), header.end(), frame.data());
+    next_field = detail::writeBigEndian(next_field, command_sequence, 8);
+    next_field = detail::writeBigEndian(next_field, event_sequence, 8);
+    next_field = detail::writeBigEndian(next_field, order_id, 8);
+    detail::writeBigEndian(next_field, remaining, 4);
+    return frame;
+}
+
+constexpr std::optional<RestedFields> decodeRested(std::span<const std::uint8_t> bytes) noexcept {
+    if (!detail::isExactFrame(bytes, detail::rested_frame_size, detail::rested_type)) {
+        return std::nullopt;
+    }
+
+    const auto body = bytes.subspan(detail::header_size);
+    return RestedFields{
+        .command_sequence = detail::readBigEndian(body.subspan(0, 8)),
+        .event_sequence = detail::readBigEndian(body.subspan(8, 8)),
+        .order_id = detail::readBigEndian(body.subspan(16, 8)),
+        .remaining = static_cast<std::uint32_t>(detail::readBigEndian(body.subspan(24, 4))),
     };
 }
 

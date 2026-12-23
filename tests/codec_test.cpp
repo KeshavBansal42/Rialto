@@ -21,6 +21,7 @@ using rialto::net::decodeHello;
 using rialto::net::decodeNewLimit;
 using rialto::net::decodeNewMarket;
 using rialto::net::decodeRejected;
+using rialto::net::decodeRested;
 using rialto::net::encodeAccepted;
 using rialto::net::encodeCancel;
 using rialto::net::encodeCancelled;
@@ -30,9 +31,11 @@ using rialto::net::encodeHello;
 using rialto::net::encodeNewLimit;
 using rialto::net::encodeNewMarket;
 using rialto::net::encodeRejected;
+using rialto::net::encodeRested;
 using rialto::net::FillFields;
 using rialto::net::NewLimitFields;
 using rialto::net::RejectedFields;
+using rialto::net::RestedFields;
 
 using HeaderBytes = std::array<std::uint8_t, 4>;
 using NewLimitBytes = std::array<std::uint8_t, 25>;
@@ -96,6 +99,13 @@ constexpr std::array<std::uint8_t, 34> golden_cancelled{
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04,
     0x00, 0x00, 0x00, 0x0A,
     0x00, 0x06,
+};
+constexpr std::array<std::uint8_t, 32> golden_rested{
+    0x00, 0x20, 0x01, 0x85,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04,
+    0x00, 0x00, 0x00, 0x07,
 };
 
 bool expect(bool condition, const char* message) {
@@ -482,6 +492,51 @@ bool testCancelledMalformedFrames() {
            expect(!decodeCancelled(with_trailing_byte), "Accepted an extra byte after a CANCELLED frame.");
 }
 
+bool testRestedGoldenFrame() {
+    const auto decoded = decodeRested(golden_rested);
+    constexpr RestedFields wide{
+        .command_sequence = 0x0123456789ABCDEFULL,
+        .event_sequence = 0xFEDCBA9876543210ULL,
+        .order_id = 0x89ABCDEF01234567ULL,
+        .remaining = 0xFEDCBA98U,
+    };
+    const auto round_trip = decodeRested(
+        encodeRested(wide.command_sequence, wide.event_sequence, wide.order_id, wide.remaining));
+
+    return expect(encodeRested(2, 3, 4, 7) == golden_rested, "Encoded RESTED differs from the expected bytes.") &&
+           expect(decoded && decoded->command_sequence == 2 && decoded->event_sequence == 3 &&
+                      decoded->order_id == 4 && decoded->remaining == 7,
+                  "Decoded RESTED differs from the expected fields.") &&
+           expect(round_trip && round_trip->command_sequence == wide.command_sequence &&
+                      round_trip->event_sequence == wide.event_sequence && round_trip->order_id == wide.order_id &&
+                      round_trip->remaining == wide.remaining,
+                  "RESTED round trip changed a raw field.");
+}
+
+bool testRestedMalformedFrames() {
+    const std::span<const std::uint8_t> bytes{golden_rested};
+    for (std::size_t size = 0; size < bytes.size(); ++size) {
+        if (decodeRested(bytes.first(size))) {
+            std::cerr << "Accepted a RESTED prefix of " << size << " bytes.\n";
+            return false;
+        }
+    }
+
+    auto wrong_type = golden_rested;
+    wrong_type[3] = 0x84;
+    auto wrong_length = golden_rested;
+    wrong_length[1] = 33;
+    auto wrong_version = golden_rested;
+    wrong_version[2] = 2;
+    std::array<std::uint8_t, golden_rested.size() + 1> with_trailing_byte{};
+    std::copy(golden_rested.begin(), golden_rested.end(), with_trailing_byte.begin());
+
+    return expect(!decodeRested(wrong_type), "Accepted a CANCELLED type as RESTED.") &&
+           expect(!decodeRested(wrong_length), "Accepted a RESTED with a declared length of 33.") &&
+           expect(!decodeRested(wrong_version), "Accepted a RESTED with version 2.") &&
+           expect(!decodeRested(with_trailing_byte), "Accepted an extra byte after a RESTED frame.");
+}
+
 } // namespace
 
 int main() {
@@ -504,6 +559,8 @@ int main() {
     const bool fill_malformed_frames_passed = testFillMalformedFrames();
     const bool cancelled_golden_frame_passed = testCancelledGoldenFrame();
     const bool cancelled_malformed_frames_passed = testCancelledMalformedFrames();
+    const bool rested_golden_frame_passed = testRestedGoldenFrame();
+    const bool rested_malformed_frames_passed = testRestedMalformedFrames();
     if (!valid_headers_passed || !malformed_headers_passed || !golden_frames_passed ||
         !malformed_frames_passed || !round_trips_passed || !market_golden_frame_passed ||
         !market_malformed_frames_passed || !cancel_golden_frame_passed || !cancel_malformed_frames_passed ||
@@ -511,7 +568,8 @@ int main() {
         !accepted_golden_frame_passed || !accepted_malformed_frames_passed ||
         !rejected_golden_frame_passed || !rejected_malformed_frames_passed ||
         !fill_golden_frame_passed || !fill_malformed_frames_passed ||
-        !cancelled_golden_frame_passed || !cancelled_malformed_frames_passed) {
+        !cancelled_golden_frame_passed || !cancelled_malformed_frames_passed ||
+        !rested_golden_frame_passed || !rested_malformed_frames_passed) {
         return 1;
     }
     return 0;
