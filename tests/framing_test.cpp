@@ -14,6 +14,7 @@ using rialto::net::encodeCancel;
 using rialto::net::encodeNewLimit;
 using rialto::net::FrameStatus;
 using rialto::net::peekFrame;
+using rialto::net::ReceiveBuffer;
 
 bool testIncompleteFrame() {
     constexpr auto frame = encodeNewLimit(1, 0, 100, 10);
@@ -80,13 +81,87 @@ bool testConsecutiveFrames() {
     return true;
 }
 
+bool testReceiveBufferRetainsPartialFrame() {
+    constexpr auto cancel = encodeCancel(1);
+    constexpr auto limit = encodeNewLimit(2, 0, 100, 10);
+    const std::span<const std::uint8_t> limit_bytes{limit};
+    constexpr std::size_t partial_size = 3;
+    std::array<std::uint8_t, cancel.size() + partial_size> first_read{};
+    const auto limit_start = std::copy(cancel.begin(), cancel.end(), first_read.begin());
+    std::copy_n(limit.begin(), partial_size, limit_start);
+
+    ReceiveBuffer buffer;
+    if (!buffer.append(first_read)) {
+        std::cerr << "Expected the first read to fit in the receive buffer.\n";
+        return false;
+    }
+    const auto first = peekFrame(buffer.bytes());
+    if (first.status != FrameStatus::Ready || first.frame_size != cancel.size() ||
+        !std::ranges::equal(buffer.bytes().first(first.frame_size), cancel)) {
+        std::cerr << "Expected a complete CANCEL at the start of the buffer.\n";
+        return false;
+    }
+    if (!buffer.consume(first.frame_size) ||
+        !std::ranges::equal(buffer.bytes(), limit_bytes.first(partial_size)) ||
+        peekFrame(buffer.bytes()).status != FrameStatus::NeedMore) {
+        std::cerr << "Expected the three NEW_LIMIT bytes to survive consuming the CANCEL.\n";
+        return false;
+    }
+
+    if (!buffer.append(limit_bytes.subspan(partial_size))) {
+        std::cerr << "Expected the rest of NEW_LIMIT to fit in the receive buffer.\n";
+        return false;
+    }
+    const auto second = peekFrame(buffer.bytes());
+    if (second.status != FrameStatus::Ready || second.frame_size != limit.size() ||
+        !std::ranges::equal(buffer.bytes(), limit) || !buffer.consume(second.frame_size) ||
+        !buffer.bytes().empty()) {
+        std::cerr << "Expected a complete NEW_LIMIT and an empty buffer after consuming it.\n";
+        return false;
+    }
+    return true;
+}
+
+bool testReceiveBufferBounds() {
+    ReceiveBuffer buffer;
+    if (!buffer.append({}) || !buffer.consume(0) || buffer.consume(1) || !buffer.bytes().empty()) {
+        std::cerr << "Receive buffer did not handle empty input or consumption correctly.\n";
+        return false;
+    }
+
+    std::array<std::uint8_t, 1024> payload{};
+    for (std::size_t index = 0; index < payload.size(); ++index) {
+        payload[index] = static_cast<std::uint8_t>(index);
+    }
+    const std::span<const std::uint8_t> payload_bytes{payload};
+    const auto almost_full = payload_bytes.first(payload.size() - 1);
+    if (!buffer.append(almost_full) || buffer.append(payload_bytes.last(2)) ||
+        !std::ranges::equal(buffer.bytes(), almost_full)) {
+        std::cerr << "Expected an oversized append to preserve the stored bytes.\n";
+        return false;
+    }
+    if (!buffer.append(payload_bytes.last(1)) || buffer.append(payload_bytes.last(1)) ||
+        buffer.consume(payload.size() + 1) || !std::ranges::equal(buffer.bytes(), payload)) {
+        std::cerr << "Receive buffer did not enforce capacity and consumption bounds.\n";
+        return false;
+    }
+    if (!buffer.consume(1) || !std::ranges::equal(buffer.bytes(), payload_bytes.subspan(1))) {
+        std::cerr << "Expected the overlapping shift to preserve the remaining payload.\n";
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 int main() {
     const bool incomplete_frame_passed = testIncompleteFrame();
     const bool invalid_headers_passed = testInvalidHeaders();
     const bool consecutive_frames_passed = testConsecutiveFrames();
-    if (!incomplete_frame_passed || !invalid_headers_passed || !consecutive_frames_passed) {
+    const bool receive_buffer_frames_passed = testReceiveBufferRetainsPartialFrame();
+    const bool receive_buffer_bounds_passed = testReceiveBufferBounds();
+    if (!incomplete_frame_passed || !invalid_headers_passed || !consecutive_frames_passed ||
+        !receive_buffer_frames_passed || !receive_buffer_bounds_passed) {
         return 1;
     }
     return 0;
