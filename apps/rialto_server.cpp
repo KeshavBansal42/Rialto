@@ -55,29 +55,38 @@ bool sendCancelled(int socket_fd, const rialto::OrderKey& key, rialto::Quantity 
     return rialto::net::sendAll(socket_fd, cancelled);
 }
 
-bool sendTradeFills(int socket_fd, const rialto::Trade& trade, std::uint64_t command_sequence,
-                    std::uint64_t& event_sequence) {
+bool sendTradeFills(int socket_fd, rialto::ClientId client_id, const rialto::Trade& trade,
+                    std::uint64_t command_sequence, std::uint64_t& event_sequence) {
     const auto price_ticks = static_cast<std::uint64_t>(trade.price);
-    const auto trade_id = event_sequence + 1;
-    const auto buy_fill = rialto::net::encodeFill(command_sequence, ++event_sequence, trade.buy_key.order_id,
-                                                trade_id, price_ticks, trade.quantity, trade.buy_remaining);
-    if (!rialto::net::sendAll(socket_fd, buy_fill)) {
-        return false;
+    // Assign both event numbers even if one of the owners has disconnected.
+    const auto buy_event_sequence = ++event_sequence;
+    const auto sell_event_sequence = ++event_sequence;
+    const auto trade_id = buy_event_sequence;
+
+    if (trade.buy_key.client_id == client_id) {
+        const auto buy_fill = rialto::net::encodeFill(command_sequence, buy_event_sequence, trade.buy_key.order_id,
+                                                    trade_id, price_ticks, trade.quantity, trade.buy_remaining);
+        if (!rialto::net::sendAll(socket_fd, buy_fill)) {
+            return false;
+        }
     }
 
-    const auto sell_fill = rialto::net::encodeFill(command_sequence, ++event_sequence, trade.sell_key.order_id,
+    if (trade.sell_key.client_id != client_id) {
+        return true;
+    }
+    const auto sell_fill = rialto::net::encodeFill(command_sequence, sell_event_sequence, trade.sell_key.order_id,
                                                  trade_id, price_ticks, trade.quantity, trade.sell_remaining);
     return rialto::net::sendAll(socket_fd, sell_fill);
 }
 
-bool sendAcceptedAndFills(int socket_fd, rialto::OrderId order_id, std::span<const rialto::Trade> trades,
+bool sendAcceptedAndFills(int socket_fd, const rialto::OrderKey& key, std::span<const rialto::Trade> trades,
                           std::uint64_t command_sequence, std::uint64_t& event_sequence) {
-    const auto accepted = rialto::net::encodeAccepted(command_sequence, ++event_sequence, order_id);
+    const auto accepted = rialto::net::encodeAccepted(command_sequence, ++event_sequence, key.order_id);
     if (!rialto::net::sendAll(socket_fd, accepted)) {
         return false;
     }
     for (const auto& trade : trades) {
-        if (!sendTradeFills(socket_fd, trade, command_sequence, event_sequence)) {
+        if (!sendTradeFills(socket_fd, key.client_id, trade, command_sequence, event_sequence)) {
             return false;
         }
     }
@@ -115,7 +124,7 @@ bool submitLimitOrder(int socket_fd, rialto::OrderBook& book, rialto::ClientId c
         std::cout << "Best bid: " << *best_bid << '\n';
     }
 
-    if (!sendAcceptedAndFills(socket_fd, key.order_id, *trades, command_sequence, event_sequence)) {
+    if (!sendAcceptedAndFills(socket_fd, key, *trades, command_sequence, event_sequence)) {
         return false;
     }
     if (!resting) {
@@ -147,7 +156,7 @@ bool submitMarketOrder(int socket_fd, rialto::OrderBook& book, rialto::ClientId 
 
     std::cout << "ACCEPTED client_id=" << key.client_id << " order_id=" << key.order_id
               << " trades=" << trades->size() << '\n';
-    if (!sendAcceptedAndFills(socket_fd, key.order_id, *trades, command_sequence, event_sequence)) {
+    if (!sendAcceptedAndFills(socket_fd, key, *trades, command_sequence, event_sequence)) {
         return false;
     }
     if (order.quantity == 0) {
@@ -187,25 +196,24 @@ bool handleRequest(int socket_fd, rialto::OrderBook& book, rialto::ClientId clie
     }
 }
 
-int receiveRequests(int socket_fd, rialto::OrderBook& book, rialto::ClientId client_id) {
+void receiveRequests(int socket_fd, rialto::OrderBook& book, rialto::ClientId client_id,
+                     std::uint64_t& command_sequence, std::uint64_t& event_sequence) {
     rialto::net::ReceiveBuffer buffer;
     std::array<std::uint8_t, 256> incoming;
-    std::uint64_t command_sequence = 0;
-    std::uint64_t event_sequence = 0;
     while (true) {
         const auto frame = rialto::net::peekFrame(buffer.bytes());
         if (frame.status == rialto::net::FrameStatus::InvalidHeader) {
             std::cerr << "Invalid request header.\n";
-            return 1;
+            return;
         }
         if (frame.status == rialto::net::FrameStatus::Ready) {
             const auto request = rialto::net::decodeRequest(buffer.bytes().first(frame.frame_size));
             if (!request) {
                 std::cerr << "Invalid client request.\n";
-                return 1;
+                return;
             }
             if (!handleRequest(socket_fd, book, client_id, *request, ++command_sequence, event_sequence)) {
-                return 1;
+                return;
             }
             buffer.consume(frame.frame_size);
             continue;
@@ -217,22 +225,22 @@ int receiveRequests(int socket_fd, rialto::OrderBook& book, rialto::ClientId cli
                 continue;
             }
             std::perror("recv");
-            return 1;
+            return;
         }
         if (received == 0) {
             if (buffer.bytes().empty()) {
-                std::cout << "Resting orders at disconnect: " << book.restingOrderCount() << '\n';
-                return 0;
+                std::cout << "Resting orders at disconnect: " << book.restingOrderCount() << std::endl;
+                return;
             }
             std::cerr << "Client closed before sending a complete request.\n";
-            return 1;
+            return;
         }
 
         const std::span<const std::uint8_t> received_bytes{
             incoming.data(), static_cast<std::size_t>(received)};
         if (!buffer.append(received_bytes)) {
             std::cerr << "Receive buffer is full.\n";
-            return 1;
+            return;
         }
     }
 }
@@ -272,23 +280,26 @@ int main() {
 
     std::cout << "Listening on 127.0.0.1:" << port << std::endl;
 
-    int accepted_fd;
-    do {
-        accepted_fd = ::accept(listener.get(), nullptr, nullptr);
-    } while (accepted_fd == -1 && errno == EINTR);
-
-    const rialto::SocketFd client(accepted_fd);
-    if (client.get() == -1) {
-        std::perror("accept");
-        return 1;
-    }
-
-    constexpr rialto::ClientId client_id = 1;
-    constexpr auto hello = rialto::net::encodeHello(client_id);
-    if (!rialto::net::sendAll(client.get(), hello)) {
-        return 1;
-    }
-
     rialto::OrderBook book;
-    return receiveRequests(client.get(), book, client_id);
+    rialto::ClientId next_client_id = 1;
+    std::uint64_t command_sequence = 0;
+    std::uint64_t event_sequence = 0;
+    while (true) {
+        int accepted_fd;
+        do {
+            accepted_fd = ::accept(listener.get(), nullptr, nullptr);
+        } while (accepted_fd == -1 && errno == EINTR);
+
+        const rialto::SocketFd client(accepted_fd);
+        if (client.get() == -1) {
+            std::perror("accept");
+            return 1;
+        }
+
+        const auto client_id = next_client_id++;
+        const auto hello = rialto::net::encodeHello(client_id);
+        if (rialto::net::sendAll(client.get(), hello)) {
+            receiveRequests(client.get(), book, client_id, command_sequence, event_sequence);
+        }
+    }
 }
