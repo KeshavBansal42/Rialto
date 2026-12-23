@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <variant>
 
 namespace rialto::net {
 
@@ -27,6 +28,12 @@ struct NewMarketFields {
     std::uint8_t wire_side;
     std::uint32_t quantity;
 };
+
+struct CancelFields {
+    std::uint64_t order_id;
+};
+
+using Request = std::variant<NewLimitFields, NewMarketFields, CancelFields>;
 
 struct AcceptedFields {
     std::uint64_t command_sequence;
@@ -221,6 +228,34 @@ constexpr std::optional<std::uint64_t> decodeCancel(std::span<const std::uint8_t
     }
 
     return detail::readBigEndian(bytes.subspan(detail::header_size));
+}
+
+constexpr std::optional<Request> decodeRequest(std::span<const std::uint8_t> bytes) noexcept {
+    const auto header = decodeHeader(bytes);
+    if (!header) {
+        return std::nullopt;
+    }
+
+    switch (header->type) {
+        case detail::new_limit_type:
+            if (const auto fields = decodeNewLimit(bytes)) {
+                return Request{*fields};
+            }
+            break;
+        case detail::new_market_type:
+            if (const auto fields = decodeNewMarket(bytes)) {
+                return Request{*fields};
+            }
+            break;
+        case detail::cancel_type:
+            if (const auto order_id = decodeCancel(bytes)) {
+                return Request{CancelFields{.order_id = *order_id}};
+            }
+            break;
+        default:
+            break;
+    }
+    return std::nullopt;
 }
 
 constexpr std::array<std::uint8_t, detail::hello_frame_size> encodeHello(

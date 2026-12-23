@@ -5,12 +5,14 @@
 #include <iostream>
 #include <limits>
 #include <span>
+#include <variant>
 
 #include "rialto/net/codec.hpp"
 
 namespace {
 
 using rialto::net::AcceptedFields;
+using rialto::net::CancelFields;
 using rialto::net::CancelledFields;
 using rialto::net::decodeAccepted;
 using rialto::net::decodeCancel;
@@ -21,6 +23,7 @@ using rialto::net::decodeHello;
 using rialto::net::decodeNewLimit;
 using rialto::net::decodeNewMarket;
 using rialto::net::decodeRejected;
+using rialto::net::decodeRequest;
 using rialto::net::decodeRested;
 using rialto::net::encodeAccepted;
 using rialto::net::encodeCancel;
@@ -34,6 +37,7 @@ using rialto::net::encodeRejected;
 using rialto::net::encodeRested;
 using rialto::net::FillFields;
 using rialto::net::NewLimitFields;
+using rialto::net::NewMarketFields;
 using rialto::net::RejectedFields;
 using rialto::net::RestedFields;
 
@@ -279,6 +283,47 @@ bool testCancelMalformedFrames() {
            expect(!decodeCancel(wrong_length), "Accepted a CANCEL with a declared length of 13.") &&
            expect(!decodeCancel(wrong_version), "Accepted a CANCEL with version 2.") &&
            expect(!decodeCancel(with_trailing_byte), "Accepted an extra byte after a CANCEL frame.");
+}
+
+bool testDecodeRequest() {
+    const auto limit = decodeRequest(golden_buy);
+    const auto market = decodeRequest(golden_market_sell);
+    const auto cancel = decodeRequest(golden_cancel);
+    if (!limit || !market || !cancel) {
+        std::cerr << "Expected all three client requests to decode.\n";
+        return false;
+    }
+
+    const auto* limit_fields = std::get_if<NewLimitFields>(&*limit);
+    const auto* market_fields = std::get_if<NewMarketFields>(&*market);
+    const auto* cancel_fields = std::get_if<CancelFields>(&*cancel);
+
+    return expect(limit_fields && limit_fields->order_id == 1 && limit_fields->wire_side == 0 &&
+                      limit_fields->price_ticks == 100 && limit_fields->quantity == 10,
+                  "Expected NEW_LIMIT with the original order fields.") &&
+           expect(market_fields && market_fields->order_id == 1 && market_fields->wire_side == 1 &&
+                      market_fields->quantity == 10,
+                  "Expected NEW_MARKET with the original order fields.") &&
+           expect(cancel_fields && cancel_fields->order_id == 1, "Expected CANCEL with order ID 1.");
+}
+
+bool testDecodeRequestRejectsInvalidFrames() {
+    const std::span<const std::uint8_t> market{golden_market_sell};
+    auto wrong_length = golden_cancel;
+    wrong_length[1] = 13;
+    auto wrong_version = golden_buy;
+    wrong_version[2] = 2;
+    std::array<std::uint8_t, golden_buy.size() + 1> with_trailing_byte{};
+    std::copy(golden_buy.begin(), golden_buy.end(), with_trailing_byte.begin());
+
+    return expect(!decodeRequest(golden_hello), "Accepted HELLO as a client request.") &&
+           expect(!decodeRequest(golden_accepted), "Accepted ACCEPTED as a client request.") &&
+           expect(!decodeRequest(HeaderBytes{0x00, 0x04, 0x01, 0xFF}), "Accepted an unknown request type.") &&
+           expect(!decodeRequest(market.first(3)), "Accepted a request with an incomplete header.") &&
+           expect(!decodeRequest(market.first(market.size() - 1)), "Accepted a truncated NEW_MARKET request.") &&
+           expect(!decodeRequest(wrong_length), "Accepted a CANCEL with an incorrect declared length.") &&
+           expect(!decodeRequest(wrong_version), "Accepted a NEW_LIMIT with version 2.") &&
+           expect(!decodeRequest(with_trailing_byte), "Accepted an extra byte after a NEW_LIMIT request.");
 }
 
 bool testHelloGoldenFrame() {
@@ -549,6 +594,8 @@ int main() {
     const bool market_malformed_frames_passed = testNewMarketMalformedFrames();
     const bool cancel_golden_frame_passed = testCancelGoldenFrame();
     const bool cancel_malformed_frames_passed = testCancelMalformedFrames();
+    const bool request_decode_passed = testDecodeRequest();
+    const bool invalid_requests_rejected = testDecodeRequestRejectsInvalidFrames();
     const bool hello_golden_frame_passed = testHelloGoldenFrame();
     const bool hello_malformed_frames_passed = testHelloMalformedFrames();
     const bool accepted_golden_frame_passed = testAcceptedGoldenFrame();
@@ -564,6 +611,7 @@ int main() {
     if (!valid_headers_passed || !malformed_headers_passed || !golden_frames_passed ||
         !malformed_frames_passed || !round_trips_passed || !market_golden_frame_passed ||
         !market_malformed_frames_passed || !cancel_golden_frame_passed || !cancel_malformed_frames_passed ||
+        !request_decode_passed || !invalid_requests_rejected ||
         !hello_golden_frame_passed || !hello_malformed_frames_passed ||
         !accepted_golden_frame_passed || !accepted_malformed_frames_passed ||
         !rejected_golden_frame_passed || !rejected_malformed_frames_passed ||
