@@ -12,10 +12,12 @@ namespace {
 
 using rialto::net::decodeCancel;
 using rialto::net::decodeHeader;
+using rialto::net::decodeHello;
 using rialto::net::decodeNewLimit;
 using rialto::net::decodeNewMarket;
 using rialto::net::encodeCancel;
 using rialto::net::encodeHeader;
+using rialto::net::encodeHello;
 using rialto::net::encodeNewLimit;
 using rialto::net::encodeNewMarket;
 using rialto::net::NewLimitFields;
@@ -46,6 +48,10 @@ constexpr std::array<std::uint8_t, 17> golden_market_sell{
 };
 constexpr std::array<std::uint8_t, 12> golden_cancel{
     0x00, 0x0C, 0x01, 0x03,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
+};
+constexpr std::array<std::uint8_t, 12> golden_hello{
+    0x00, 0x0C, 0x01, 0x80,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
 };
 
@@ -209,8 +215,6 @@ bool testCancelMalformedFrames() {
         }
     }
 
-    auto hello = golden_cancel;
-    hello[3] = 0x80;
     auto wrong_length = golden_cancel;
     wrong_length[1] = 13;
     auto wrong_version = golden_cancel;
@@ -218,10 +222,42 @@ bool testCancelMalformedFrames() {
     std::array<std::uint8_t, golden_cancel.size() + 1> with_trailing_byte{};
     std::copy(golden_cancel.begin(), golden_cancel.end(), with_trailing_byte.begin());
 
-    return expect(!decodeCancel(hello), "Accepted a same-length HELLO as CANCEL.") &&
+    return expect(!decodeCancel(golden_hello), "Accepted a same-length HELLO as CANCEL.") &&
            expect(!decodeCancel(wrong_length), "Accepted a CANCEL with a declared length of 13.") &&
            expect(!decodeCancel(wrong_version), "Accepted a CANCEL with version 2.") &&
            expect(!decodeCancel(with_trailing_byte), "Accepted an extra byte after a CANCEL frame.");
+}
+
+bool testHelloGoldenFrame() {
+    const auto client_id = decodeHello(golden_hello);
+    constexpr std::uint64_t wide_client_id = 0xFEDCBA9876543210ULL;
+    const auto round_trip = decodeHello(encodeHello(wide_client_id));
+
+    return expect(encodeHello(1) == golden_hello, "Encoded HELLO differs from the expected bytes.") &&
+           expect(client_id && *client_id == 1, "Decoded HELLO differs from the expected client ID.") &&
+           expect(round_trip && *round_trip == wide_client_id, "HELLO round trip changed a 64-bit client ID.");
+}
+
+bool testHelloMalformedFrames() {
+    const std::span<const std::uint8_t> bytes{golden_hello};
+    for (std::size_t size = 0; size < bytes.size(); ++size) {
+        if (decodeHello(bytes.first(size))) {
+            std::cerr << "Accepted a HELLO prefix of " << size << " bytes.\n";
+            return false;
+        }
+    }
+
+    auto wrong_length = golden_hello;
+    wrong_length[1] = 13;
+    auto wrong_version = golden_hello;
+    wrong_version[2] = 2;
+    std::array<std::uint8_t, golden_hello.size() + 1> with_trailing_byte{};
+    std::copy(golden_hello.begin(), golden_hello.end(), with_trailing_byte.begin());
+
+    return expect(!decodeHello(golden_cancel), "Accepted a same-length CANCEL as HELLO.") &&
+           expect(!decodeHello(wrong_length), "Accepted a HELLO with a declared length of 13.") &&
+           expect(!decodeHello(wrong_version), "Accepted a HELLO with version 2.") &&
+           expect(!decodeHello(with_trailing_byte), "Accepted an extra byte after a HELLO frame.");
 }
 
 } // namespace
@@ -236,9 +272,12 @@ int main() {
     const bool market_malformed_frames_passed = testNewMarketMalformedFrames();
     const bool cancel_golden_frame_passed = testCancelGoldenFrame();
     const bool cancel_malformed_frames_passed = testCancelMalformedFrames();
+    const bool hello_golden_frame_passed = testHelloGoldenFrame();
+    const bool hello_malformed_frames_passed = testHelloMalformedFrames();
     if (!valid_headers_passed || !malformed_headers_passed || !golden_frames_passed ||
         !malformed_frames_passed || !round_trips_passed || !market_golden_frame_passed ||
-        !market_malformed_frames_passed || !cancel_golden_frame_passed || !cancel_malformed_frames_passed) {
+        !market_malformed_frames_passed || !cancel_golden_frame_passed || !cancel_malformed_frames_passed ||
+        !hello_golden_frame_passed || !hello_malformed_frames_passed) {
         return 1;
     }
     return 0;

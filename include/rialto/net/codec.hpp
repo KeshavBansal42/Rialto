@@ -39,6 +39,8 @@ inline constexpr std::uint16_t new_market_frame_size = 17;
 inline constexpr std::uint8_t new_market_type = 0x02;
 inline constexpr std::uint16_t cancel_frame_size = 12;
 inline constexpr std::uint8_t cancel_type = 0x03;
+inline constexpr std::uint16_t hello_frame_size = 12;
+inline constexpr std::uint8_t hello_type = 0x80;
 
 constexpr std::uint8_t* writeBigEndian(std::uint8_t* output, std::uint64_t value,
                                        std::size_t byte_count) noexcept {
@@ -167,6 +169,24 @@ constexpr std::array<std::uint8_t, detail::cancel_frame_size> encodeCancel(
 
 constexpr std::optional<std::uint64_t> decodeCancel(std::span<const std::uint8_t> bytes) noexcept {
     if (!detail::isExactFrame(bytes, detail::cancel_frame_size, detail::cancel_type)) {
+        return std::nullopt;
+    }
+
+    return detail::readBigEndian(bytes.subspan(detail::header_size));
+}
+
+constexpr std::array<std::uint8_t, detail::hello_frame_size> encodeHello(
+    std::uint64_t client_id) noexcept {
+    std::array<std::uint8_t, detail::hello_frame_size> frame{};
+    const auto header = encodeHeader(detail::hello_frame_size, detail::hello_type);
+
+    auto* body = std::copy(header.begin(), header.end(), frame.data());
+    detail::writeBigEndian(body, client_id, 8);
+    return frame;
+}
+
+constexpr std::optional<std::uint64_t> decodeHello(std::span<const std::uint8_t> bytes) noexcept {
+    if (!detail::isExactFrame(bytes, detail::hello_frame_size, detail::hello_type)) {
         return std::nullopt;
     }
 
