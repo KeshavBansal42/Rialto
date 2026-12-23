@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cerrno>
+#include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -9,6 +10,7 @@
 #include <optional>
 #include <span>
 #include <string_view>
+#include <system_error>
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -21,7 +23,7 @@
 namespace {
 
 std::optional<std::span<const std::uint8_t>> receiveFrame(
-    int socket_fd, rialto::net::ReceiveBuffer& buffer, std::string_view expected_type) {
+    int socket_fd, rialto::net::ReceiveBuffer& buffer, std::string_view frame_name) {
     std::array<std::uint8_t, 256> incoming;
     while (true) {
         const auto frame = rialto::net::peekFrame(buffer.bytes());
@@ -29,7 +31,7 @@ std::optional<std::span<const std::uint8_t>> receiveFrame(
             return buffer.bytes().first(frame.frame_size);
         }
         if (frame.status == rialto::net::FrameStatus::InvalidHeader) {
-            std::cerr << "Invalid " << expected_type << " header.\n";
+            std::cerr << "Invalid " << frame_name << " header.\n";
             return std::nullopt;
         }
 
@@ -42,7 +44,7 @@ std::optional<std::span<const std::uint8_t>> receiveFrame(
             return std::nullopt;
         }
         if (received == 0) {
-            std::cerr << "Server closed before sending a complete " << expected_type << " frame.\n";
+            std::cerr << "Server closed before sending a complete " << frame_name << " frame.\n";
             return std::nullopt;
         }
 
@@ -57,7 +59,21 @@ std::optional<std::span<const std::uint8_t>> receiveFrame(
 
 } // namespace
 
-int main() {
+int main(int argc, char* argv[]) {
+    std::uint32_t quantity = 10;
+    if (argc == 2) {
+        const std::string_view argument{argv[1]};
+        const auto* end = argument.data() + argument.size();
+        const auto parsed = std::from_chars(argument.data(), end, quantity);
+        if (parsed.ec != std::errc{} || parsed.ptr != end) {
+            std::cerr << "Quantity must be a 32-bit unsigned integer.\n";
+            return 1;
+        }
+    } else if (argc != 1) {
+        std::cerr << "Usage: rialto_client [quantity]\n";
+        return 1;
+    }
+
     const rialto::SocketFd client_socket(::socket(AF_INET, SOCK_STREAM, 0));
     if (client_socket.get() == -1) {
         std::perror("socket");
@@ -90,25 +106,36 @@ int main() {
 
     std::cout << "Client ID: " << *client_id << '\n';
     constexpr std::uint64_t order_id = 1;
-    constexpr auto order = rialto::net::encodeNewLimit(order_id, 0, 100, 10);
+    const auto order = rialto::net::encodeNewLimit(order_id, 0, 100, quantity);
     if (!rialto::net::sendAll(client_socket.get(), order)) {
         return 1;
     }
 
-    const auto accepted_frame = receiveFrame(client_socket.get(), buffer, "ACCEPTED");
-    if (!accepted_frame) {
+    const auto reply = receiveFrame(client_socket.get(), buffer, "order reply");
+    if (!reply) {
         return 1;
     }
-    const auto accepted = rialto::net::decodeAccepted(*accepted_frame);
+    if (const auto rejected = rialto::net::decodeRejected(*reply)) {
+        if (rejected->order_id != order_id) {
+            std::cerr << "REJECTED reply has an unexpected order ID.\n";
+            return 1;
+        }
+        std::cout << "REJECTED order_id=" << rejected->order_id << " reason=" << rejected->reason
+                  << " command_sequence=" << rejected->command_sequence
+                  << " event_sequence=" << rejected->event_sequence << '\n';
+        return 0;
+    }
+
+    const auto accepted = rialto::net::decodeAccepted(*reply);
     if (!accepted) {
-        std::cerr << "Expected an ACCEPTED frame from the server.\n";
+        std::cerr << "Expected an ACCEPTED or REJECTED frame from the server.\n";
         return 1;
     }
     if (accepted->order_id != order_id) {
         std::cerr << "ACCEPTED reply has an unexpected order ID.\n";
         return 1;
     }
-    buffer.consume(accepted_frame->size());
+    buffer.consume(reply->size());
 
     std::cout << "ACCEPTED order_id=" << accepted->order_id
               << " command_sequence=" << accepted->command_sequence

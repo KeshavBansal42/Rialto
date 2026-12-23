@@ -22,6 +22,9 @@
 
 namespace {
 
+constexpr std::uint64_t first_command_sequence = 1;
+constexpr std::uint64_t first_event_sequence = 1;
+
 const char* sideName(std::uint8_t wire_side) {
     switch (wire_side) {
         case 0: return "buy";
@@ -30,16 +33,22 @@ const char* sideName(std::uint8_t wire_side) {
     }
 }
 
-void printRejection(const rialto::OrderKey& key) {
-    std::cout << "REJECTED client_id=" << key.client_id << " order_id=" << key.order_id << '\n';
+bool rejectLimitOrder(int socket_fd, const rialto::OrderBook& book, const rialto::OrderKey& key) {
+    constexpr std::uint16_t invalid_order_reason = 1;
+    std::cout << "REJECTED client_id=" << key.client_id << " order_id=" << key.order_id
+              << " reason=" << invalid_order_reason << '\n';
+    std::cout << "Order book empty: " << (book.empty() ? "yes" : "no") << '\n';
+
+    const auto rejected = rialto::net::encodeRejected(first_command_sequence, first_event_sequence,
+                                                     key.order_id, invalid_order_reason);
+    return rialto::net::sendAll(socket_fd, rejected);
 }
 
 bool submitLimitOrder(int socket_fd, rialto::OrderBook& book, rialto::ClientId client_id,
                       const rialto::net::NewLimitFields& fields) {
     const rialto::OrderKey key{client_id, fields.order_id};
     if (fields.wire_side > 1 || !std::in_range<rialto::Price>(fields.price_ticks)) {
-        printRejection(key);
-        return true;
+        return rejectLimitOrder(socket_fd, book, key);
     }
 
     rialto::LimitOrder order{
@@ -50,8 +59,7 @@ bool submitLimitOrder(int socket_fd, rialto::OrderBook& book, rialto::ClientId c
     };
     const auto trades = book.matchLimitOrder(order);
     if (!trades) {
-        printRejection(key);
-        return true;
+        return rejectLimitOrder(socket_fd, book, key);
     }
 
     std::cout << "ACCEPTED client_id=" << key.client_id << " order_id=" << key.order_id
@@ -65,9 +73,8 @@ bool submitLimitOrder(int socket_fd, rialto::OrderBook& book, rialto::ClientId c
         std::cout << "Best bid: " << *best_bid << '\n';
     }
 
-    constexpr std::uint64_t command_sequence = 1;
-    constexpr std::uint64_t accepted_event_sequence = 1;
-    const auto accepted = rialto::net::encodeAccepted(command_sequence, accepted_event_sequence, key.order_id);
+    const auto accepted = rialto::net::encodeAccepted(first_command_sequence, first_event_sequence,
+                                                     key.order_id);
     if (!rialto::net::sendAll(socket_fd, accepted)) {
         return false;
     }
@@ -75,7 +82,7 @@ bool submitLimitOrder(int socket_fd, rialto::OrderBook& book, rialto::ClientId c
         return true;
     }
 
-    const auto rested = rialto::net::encodeRested(command_sequence, accepted_event_sequence + 1,
+    const auto rested = rialto::net::encodeRested(first_command_sequence, first_event_sequence + 1,
                                                  resting->key.order_id, resting->quantity);
     return rialto::net::sendAll(socket_fd, rested);
 }
