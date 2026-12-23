@@ -56,7 +56,8 @@ bool submitLimitOrder(int socket_fd, rialto::OrderBook& book, rialto::ClientId c
 
     std::cout << "ACCEPTED client_id=" << key.client_id << " order_id=" << key.order_id
               << " trades=" << trades->size() << '\n';
-    if (const auto resting = book.restingOrder(key)) {
+    const auto resting = book.restingOrder(key);
+    if (resting) {
         std::cout << "RESTED client_id=" << resting->key.client_id << " order_id=" << resting->key.order_id
                   << " price_ticks=" << resting->price << " quantity=" << resting->quantity << '\n';
     }
@@ -65,9 +66,18 @@ bool submitLimitOrder(int socket_fd, rialto::OrderBook& book, rialto::ClientId c
     }
 
     constexpr std::uint64_t command_sequence = 1;
-    constexpr std::uint64_t event_sequence = 1;
-    const auto accepted = rialto::net::encodeAccepted(command_sequence, event_sequence, key.order_id);
-    return rialto::net::sendAll(socket_fd, accepted);
+    constexpr std::uint64_t accepted_event_sequence = 1;
+    const auto accepted = rialto::net::encodeAccepted(command_sequence, accepted_event_sequence, key.order_id);
+    if (!rialto::net::sendAll(socket_fd, accepted)) {
+        return false;
+    }
+    if (!resting) {
+        return true;
+    }
+
+    const auto rested = rialto::net::encodeRested(command_sequence, accepted_event_sequence + 1,
+                                                 resting->key.order_id, resting->quantity);
+    return rialto::net::sendAll(socket_fd, rested);
 }
 
 bool handleRequest(int socket_fd, rialto::OrderBook& book, rialto::ClientId client_id,

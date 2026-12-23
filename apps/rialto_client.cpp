@@ -95,11 +95,11 @@ int main() {
         return 1;
     }
 
-    const auto reply = receiveFrame(client_socket.get(), buffer, "ACCEPTED");
-    if (!reply) {
+    const auto accepted_frame = receiveFrame(client_socket.get(), buffer, "ACCEPTED");
+    if (!accepted_frame) {
         return 1;
     }
-    const auto accepted = rialto::net::decodeAccepted(*reply);
+    const auto accepted = rialto::net::decodeAccepted(*accepted_frame);
     if (!accepted) {
         std::cerr << "Expected an ACCEPTED frame from the server.\n";
         return 1;
@@ -108,9 +108,29 @@ int main() {
         std::cerr << "ACCEPTED reply has an unexpected order ID.\n";
         return 1;
     }
+    buffer.consume(accepted_frame->size());
 
     std::cout << "ACCEPTED order_id=" << accepted->order_id
               << " command_sequence=" << accepted->command_sequence
               << " event_sequence=" << accepted->event_sequence << '\n';
+
+    const auto rested_frame = receiveFrame(client_socket.get(), buffer, "RESTED");
+    if (!rested_frame) {
+        return 1;
+    }
+    const auto rested = rialto::net::decodeRested(*rested_frame);
+    if (!rested) {
+        std::cerr << "Expected a RESTED frame from the server.\n";
+        return 1;
+    }
+    if (rested->order_id != order_id || rested->command_sequence != accepted->command_sequence ||
+        rested->event_sequence <= accepted->event_sequence) {
+        std::cerr << "RESTED reply has an unexpected order ID or sequence.\n";
+        return 1;
+    }
+
+    std::cout << "RESTED order_id=" << rested->order_id << " remaining=" << rested->remaining
+              << " command_sequence=" << rested->command_sequence
+              << " event_sequence=" << rested->event_sequence << '\n';
     return 0;
 }
