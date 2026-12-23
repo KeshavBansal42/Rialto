@@ -13,6 +13,7 @@ namespace {
 using rialto::net::AcceptedFields;
 using rialto::net::decodeAccepted;
 using rialto::net::decodeCancel;
+using rialto::net::decodeFill;
 using rialto::net::decodeHeader;
 using rialto::net::decodeHello;
 using rialto::net::decodeNewLimit;
@@ -20,11 +21,13 @@ using rialto::net::decodeNewMarket;
 using rialto::net::decodeRejected;
 using rialto::net::encodeAccepted;
 using rialto::net::encodeCancel;
+using rialto::net::encodeFill;
 using rialto::net::encodeHeader;
 using rialto::net::encodeHello;
 using rialto::net::encodeNewLimit;
 using rialto::net::encodeNewMarket;
 using rialto::net::encodeRejected;
+using rialto::net::FillFields;
 using rialto::net::NewLimitFields;
 using rialto::net::RejectedFields;
 
@@ -72,6 +75,16 @@ constexpr std::array<std::uint8_t, 30> golden_rejected{
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04,
     0x00, 0x01,
+};
+constexpr std::array<std::uint8_t, 52> golden_fill{
+    0x00, 0x34, 0x01, 0x83,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x64,
+    0x00, 0x00, 0x00, 0x06,
+    0x00, 0x00, 0x00, 0x07,
 };
 
 bool expect(bool condition, const char* message) {
@@ -359,6 +372,58 @@ bool testRejectedMalformedFrames() {
            expect(!decodeRejected(with_trailing_byte), "Accepted an extra byte after a REJECTED frame.");
 }
 
+bool testFillGoldenFrame() {
+    const auto decoded = decodeFill(golden_fill);
+    constexpr FillFields wide{
+        .command_sequence = 0x0123456789ABCDEFULL,
+        .event_sequence = 0xFEDCBA9876543210ULL,
+        .order_id = 0x89ABCDEF01234567ULL,
+        .trade_id = 0x1020304050607080ULL,
+        .price_ticks = 0x7FFFFFFFFFFFFFFFULL,
+        .quantity = 0xFEDCBA98U,
+        .remaining = 0x89ABCDEFU,
+    };
+    const auto round_trip = decodeFill(encodeFill(wide.command_sequence, wide.event_sequence,
+                                                 wide.order_id, wide.trade_id, wide.price_ticks,
+                                                 wide.quantity, wide.remaining));
+
+    return expect(encodeFill(2, 3, 4, 5, 100, 6, 7) == golden_fill,
+                  "Encoded FILL differs from the expected bytes.") &&
+           expect(decoded && decoded->command_sequence == 2 && decoded->event_sequence == 3 &&
+                      decoded->order_id == 4 && decoded->trade_id == 5 && decoded->price_ticks == 100 &&
+                      decoded->quantity == 6 && decoded->remaining == 7,
+                  "Decoded FILL differs from the expected fields.") &&
+           expect(round_trip && round_trip->command_sequence == wide.command_sequence &&
+                      round_trip->event_sequence == wide.event_sequence && round_trip->order_id == wide.order_id &&
+                      round_trip->trade_id == wide.trade_id && round_trip->price_ticks == wide.price_ticks &&
+                      round_trip->quantity == wide.quantity && round_trip->remaining == wide.remaining,
+                  "FILL round trip changed a raw field.");
+}
+
+bool testFillMalformedFrames() {
+    const std::span<const std::uint8_t> bytes{golden_fill};
+    for (std::size_t size = 0; size < bytes.size(); ++size) {
+        if (decodeFill(bytes.first(size))) {
+            std::cerr << "Accepted a FILL prefix of " << size << " bytes.\n";
+            return false;
+        }
+    }
+
+    auto wrong_type = golden_fill;
+    wrong_type[3] = 0x82;
+    auto wrong_length = golden_fill;
+    wrong_length[1] = 53;
+    auto wrong_version = golden_fill;
+    wrong_version[2] = 2;
+    std::array<std::uint8_t, golden_fill.size() + 1> with_trailing_byte{};
+    std::copy(golden_fill.begin(), golden_fill.end(), with_trailing_byte.begin());
+
+    return expect(!decodeFill(wrong_type), "Accepted a REJECTED type as FILL.") &&
+           expect(!decodeFill(wrong_length), "Accepted a FILL with a declared length of 53.") &&
+           expect(!decodeFill(wrong_version), "Accepted a FILL with version 2.") &&
+           expect(!decodeFill(with_trailing_byte), "Accepted an extra byte after a FILL frame.");
+}
+
 } // namespace
 
 int main() {
@@ -377,12 +442,15 @@ int main() {
     const bool accepted_malformed_frames_passed = testAcceptedMalformedFrames();
     const bool rejected_golden_frame_passed = testRejectedGoldenFrame();
     const bool rejected_malformed_frames_passed = testRejectedMalformedFrames();
+    const bool fill_golden_frame_passed = testFillGoldenFrame();
+    const bool fill_malformed_frames_passed = testFillMalformedFrames();
     if (!valid_headers_passed || !malformed_headers_passed || !golden_frames_passed ||
         !malformed_frames_passed || !round_trips_passed || !market_golden_frame_passed ||
         !market_malformed_frames_passed || !cancel_golden_frame_passed || !cancel_malformed_frames_passed ||
         !hello_golden_frame_passed || !hello_malformed_frames_passed ||
         !accepted_golden_frame_passed || !accepted_malformed_frames_passed ||
-        !rejected_golden_frame_passed || !rejected_malformed_frames_passed) {
+        !rejected_golden_frame_passed || !rejected_malformed_frames_passed ||
+        !fill_golden_frame_passed || !fill_malformed_frames_passed) {
         return 1;
     }
     return 0;

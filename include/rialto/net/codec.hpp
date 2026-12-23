@@ -41,6 +41,16 @@ struct RejectedFields {
     std::uint16_t reason;
 };
 
+struct FillFields {
+    std::uint64_t command_sequence;
+    std::uint64_t event_sequence;
+    std::uint64_t order_id;
+    std::uint64_t trade_id;
+    std::uint64_t price_ticks;
+    std::uint32_t quantity;
+    std::uint32_t remaining;
+};
+
 namespace detail {
 
 inline constexpr std::size_t header_size = 4;
@@ -58,6 +68,8 @@ inline constexpr std::uint16_t accepted_frame_size = 28;
 inline constexpr std::uint8_t accepted_type = 0x81;
 inline constexpr std::uint16_t rejected_frame_size = 30;
 inline constexpr std::uint8_t rejected_type = 0x82;
+inline constexpr std::uint16_t fill_frame_size = 52;
+inline constexpr std::uint8_t fill_type = 0x83;
 
 constexpr std::uint8_t* writeBigEndian(std::uint8_t* output, std::uint64_t value,
                                        std::size_t byte_count) noexcept {
@@ -260,6 +272,41 @@ constexpr std::optional<RejectedFields> decodeRejected(std::span<const std::uint
         .event_sequence = detail::readBigEndian(body.subspan(8, 8)),
         .order_id = detail::readBigEndian(body.subspan(16, 8)),
         .reason = static_cast<std::uint16_t>(detail::readBigEndian(body.subspan(24, 2))),
+    };
+}
+
+constexpr std::array<std::uint8_t, detail::fill_frame_size> encodeFill(
+    std::uint64_t command_sequence, std::uint64_t event_sequence, std::uint64_t order_id,
+    std::uint64_t trade_id, std::uint64_t price_ticks, std::uint32_t quantity,
+    std::uint32_t remaining) noexcept {
+    std::array<std::uint8_t, detail::fill_frame_size> frame{};
+    const auto header = encodeHeader(detail::fill_frame_size, detail::fill_type);
+
+    auto* next_field = std::copy(header.begin(), header.end(), frame.data());
+    next_field = detail::writeBigEndian(next_field, command_sequence, 8);
+    next_field = detail::writeBigEndian(next_field, event_sequence, 8);
+    next_field = detail::writeBigEndian(next_field, order_id, 8);
+    next_field = detail::writeBigEndian(next_field, trade_id, 8);
+    next_field = detail::writeBigEndian(next_field, price_ticks, 8);
+    next_field = detail::writeBigEndian(next_field, quantity, 4);
+    detail::writeBigEndian(next_field, remaining, 4);
+    return frame;
+}
+
+constexpr std::optional<FillFields> decodeFill(std::span<const std::uint8_t> bytes) noexcept {
+    if (!detail::isExactFrame(bytes, detail::fill_frame_size, detail::fill_type)) {
+        return std::nullopt;
+    }
+
+    const auto body = bytes.subspan(detail::header_size);
+    return FillFields{
+        .command_sequence = detail::readBigEndian(body.subspan(0, 8)),
+        .event_sequence = detail::readBigEndian(body.subspan(8, 8)),
+        .order_id = detail::readBigEndian(body.subspan(16, 8)),
+        .trade_id = detail::readBigEndian(body.subspan(24, 8)),
+        .price_ticks = detail::readBigEndian(body.subspan(32, 8)),
+        .quantity = static_cast<std::uint32_t>(detail::readBigEndian(body.subspan(40, 4))),
+        .remaining = static_cast<std::uint32_t>(detail::readBigEndian(body.subspan(44, 4))),
     };
 }
 
