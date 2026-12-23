@@ -24,6 +24,8 @@ namespace {
 
 constexpr std::uint16_t invalid_order_reason = 1;
 constexpr std::uint16_t stale_order_id_reason = 2;
+constexpr std::uint16_t order_not_found_reason = 3;
+constexpr std::uint16_t user_cancel_reason = 6;
 
 const char* sideName(std::uint8_t wire_side) {
     switch (wire_side) {
@@ -33,8 +35,8 @@ const char* sideName(std::uint8_t wire_side) {
     }
 }
 
-bool rejectLimitOrder(int socket_fd, const rialto::OrderBook& book, const rialto::OrderKey& key,
-                      std::uint64_t command_sequence, std::uint64_t event_sequence, std::uint16_t reason) {
+bool rejectOrder(int socket_fd, const rialto::OrderBook& book, const rialto::OrderKey& key,
+                 std::uint64_t command_sequence, std::uint64_t event_sequence, std::uint16_t reason) {
     std::cout << "REJECTED client_id=" << key.client_id << " order_id=" << key.order_id
               << " reason=" << reason << '\n';
     std::cout << "Order book empty: " << (book.empty() ? "yes" : "no") << '\n';
@@ -49,8 +51,7 @@ bool submitLimitOrder(int socket_fd, rialto::OrderBook& book, rialto::ClientId c
     const rialto::OrderKey key{client_id, fields.order_id};
     if (fields.wire_side > 1 || fields.price_ticks == 0 ||
         !std::in_range<rialto::Price>(fields.price_ticks) || fields.quantity == 0) {
-        return rejectLimitOrder(socket_fd, book, key, command_sequence, ++event_sequence,
-                                invalid_order_reason);
+        return rejectOrder(socket_fd, book, key, command_sequence, ++event_sequence, invalid_order_reason);
     }
 
     rialto::LimitOrder order{
@@ -61,8 +62,7 @@ bool submitLimitOrder(int socket_fd, rialto::OrderBook& book, rialto::ClientId c
     };
     const auto trades = book.matchLimitOrder(order);
     if (!trades) {
-        return rejectLimitOrder(socket_fd, book, key, command_sequence, ++event_sequence,
-                                stale_order_id_reason);
+        return rejectOrder(socket_fd, book, key, command_sequence, ++event_sequence, stale_order_id_reason);
     }
 
     std::cout << "ACCEPTED client_id=" << key.client_id << " order_id=" << key.order_id
@@ -89,6 +89,20 @@ bool submitLimitOrder(int socket_fd, rialto::OrderBook& book, rialto::ClientId c
     return rialto::net::sendAll(socket_fd, rested);
 }
 
+bool cancelRestingOrder(int socket_fd, rialto::OrderBook& book, const rialto::OrderKey& key,
+                        std::uint64_t command_sequence, std::uint64_t& event_sequence) {
+    const auto resting = book.restingOrder(key);
+    if (!resting || !book.cancelOrder(key)) {
+        return rejectOrder(socket_fd, book, key, command_sequence, ++event_sequence, order_not_found_reason);
+    }
+
+    std::cout << "CANCELLED client_id=" << key.client_id << " order_id=" << key.order_id
+              << " cancelled_quantity=" << resting->quantity << " reason=" << user_cancel_reason << '\n';
+    const auto cancelled = rialto::net::encodeCancelled(command_sequence, ++event_sequence, key.order_id,
+                                                       resting->quantity, user_cancel_reason);
+    return rialto::net::sendAll(socket_fd, cancelled);
+}
+
 bool handleRequest(int socket_fd, rialto::OrderBook& book, rialto::ClientId client_id,
                    const rialto::net::Request& request, std::uint64_t command_sequence,
                    std::uint64_t& event_sequence) {
@@ -102,6 +116,8 @@ bool handleRequest(int socket_fd, rialto::OrderBook& book, rialto::ClientId clie
     } else {
         const auto& cancel = std::get<rialto::net::CancelFields>(request);
         std::cout << "CANCEL order_id=" << cancel.order_id << '\n';
+        const rialto::OrderKey key{client_id, cancel.order_id};
+        return cancelRestingOrder(socket_fd, book, key, command_sequence, event_sequence);
     }
     return true;
 }
