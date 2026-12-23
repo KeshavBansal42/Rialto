@@ -12,6 +12,7 @@
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <sys/epoll.h>
 #include <sys/socket.h>
 
 #include "rialto/book.hpp"
@@ -248,7 +249,7 @@ void receiveRequests(int socket_fd, rialto::OrderBook& book, rialto::ClientId cl
 } // namespace
 
 int main() {
-    const rialto::SocketFd listener(::socket(AF_INET, SOCK_STREAM, 0));
+    const rialto::SocketFd listener(::socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0));
     if (listener.get() == -1) {
         std::perror("socket");
         return 1;
@@ -278,6 +279,20 @@ int main() {
         return 1;
     }
 
+    const rialto::SocketFd epoll_fd(::epoll_create1(EPOLL_CLOEXEC));
+    if (epoll_fd.get() == -1) {
+        std::perror("epoll_create1");
+        return 1;
+    }
+
+    epoll_event listener_event{};
+    listener_event.events = EPOLLIN;
+    listener_event.data.fd = listener.get();
+    if (::epoll_ctl(epoll_fd.get(), EPOLL_CTL_ADD, listener.get(), &listener_event) == -1) {
+        std::perror("epoll_ctl");
+        return 1;
+    }
+
     std::cout << "Listening on 127.0.0.1:" << port << std::endl;
 
     rialto::OrderBook book;
@@ -285,17 +300,33 @@ int main() {
     std::uint64_t command_sequence = 0;
     std::uint64_t event_sequence = 0;
     while (true) {
+        epoll_event ready_event{};
+        if (::epoll_wait(epoll_fd.get(), &ready_event, 1, -1) == -1) {
+            if (errno == EINTR) {
+                continue;
+            }
+            std::perror("epoll_wait");
+            return 1;
+        }
+        if ((ready_event.events & EPOLLIN) == 0) {
+            std::cerr << "Unexpected event on the listening socket.\n";
+            return 1;
+        }
+
         int accepted_fd;
         do {
             accepted_fd = ::accept(listener.get(), nullptr, nullptr);
         } while (accepted_fd == -1 && errno == EINTR);
 
-        const rialto::SocketFd client(accepted_fd);
-        if (client.get() == -1) {
+        if (accepted_fd == -1) {
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                continue;
+            }
             std::perror("accept");
             return 1;
         }
 
+        const rialto::SocketFd client(accepted_fd);
         const auto client_id = next_client_id++;
         const auto hello = rialto::net::encodeHello(client_id);
         if (rialto::net::sendAll(client.get(), hello)) {
