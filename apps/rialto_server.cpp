@@ -34,12 +34,12 @@ void printRejection(const rialto::OrderKey& key) {
     std::cout << "REJECTED client_id=" << key.client_id << " order_id=" << key.order_id << '\n';
 }
 
-void submitLimitOrder(rialto::OrderBook& book, rialto::ClientId client_id,
+bool submitLimitOrder(int socket_fd, rialto::OrderBook& book, rialto::ClientId client_id,
                       const rialto::net::NewLimitFields& fields) {
     const rialto::OrderKey key{client_id, fields.order_id};
     if (fields.wire_side > 1 || !std::in_range<rialto::Price>(fields.price_ticks)) {
         printRejection(key);
-        return;
+        return true;
     }
 
     rialto::LimitOrder order{
@@ -51,7 +51,7 @@ void submitLimitOrder(rialto::OrderBook& book, rialto::ClientId client_id,
     const auto trades = book.matchLimitOrder(order);
     if (!trades) {
         printRejection(key);
-        return;
+        return true;
     }
 
     std::cout << "ACCEPTED client_id=" << key.client_id << " order_id=" << key.order_id
@@ -63,14 +63,19 @@ void submitLimitOrder(rialto::OrderBook& book, rialto::ClientId client_id,
     if (const auto best_bid = book.bestBid()) {
         std::cout << "Best bid: " << *best_bid << '\n';
     }
+
+    constexpr std::uint64_t command_sequence = 1;
+    constexpr std::uint64_t event_sequence = 1;
+    const auto accepted = rialto::net::encodeAccepted(command_sequence, event_sequence, key.order_id);
+    return rialto::net::sendAll(socket_fd, accepted);
 }
 
-void handleRequest(rialto::OrderBook& book, rialto::ClientId client_id,
+bool handleRequest(int socket_fd, rialto::OrderBook& book, rialto::ClientId client_id,
                    const rialto::net::Request& request) {
     if (const auto* limit = std::get_if<rialto::net::NewLimitFields>(&request)) {
         std::cout << "NEW_LIMIT order_id=" << limit->order_id << " side=" << sideName(limit->wire_side)
                   << " price_ticks=" << limit->price_ticks << " quantity=" << limit->quantity << '\n';
-        submitLimitOrder(book, client_id, *limit);
+        return submitLimitOrder(socket_fd, book, client_id, *limit);
     } else if (const auto* market = std::get_if<rialto::net::NewMarketFields>(&request)) {
         std::cout << "NEW_MARKET order_id=" << market->order_id << " side=" << sideName(market->wire_side)
                   << " quantity=" << market->quantity << '\n';
@@ -78,6 +83,7 @@ void handleRequest(rialto::OrderBook& book, rialto::ClientId client_id,
         const auto& cancel = std::get<rialto::net::CancelFields>(request);
         std::cout << "CANCEL order_id=" << cancel.order_id << '\n';
     }
+    return true;
 }
 
 int receiveRequest(int socket_fd, rialto::OrderBook& book, rialto::ClientId client_id) {
@@ -121,8 +127,7 @@ int receiveRequest(int socket_fd, rialto::OrderBook& book, rialto::ClientId clie
             std::cerr << "Invalid client request.\n";
             return 1;
         }
-        handleRequest(book, client_id, *request);
-        return 0;
+        return handleRequest(socket_fd, book, client_id, *request) ? 0 : 1;
     }
 }
 

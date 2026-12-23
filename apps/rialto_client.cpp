@@ -8,6 +8,7 @@
 #include <iostream>
 #include <optional>
 #include <span>
+#include <string_view>
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -19,10 +20,19 @@
 
 namespace {
 
-std::optional<std::uint64_t> receiveClientId(int socket_fd) {
-    rialto::net::ReceiveBuffer buffer;
+std::optional<std::span<const std::uint8_t>> receiveFrame(
+    int socket_fd, rialto::net::ReceiveBuffer& buffer, std::string_view expected_type) {
     std::array<std::uint8_t, 256> incoming;
     while (true) {
+        const auto frame = rialto::net::peekFrame(buffer.bytes());
+        if (frame.status == rialto::net::FrameStatus::Ready) {
+            return buffer.bytes().first(frame.frame_size);
+        }
+        if (frame.status == rialto::net::FrameStatus::InvalidHeader) {
+            std::cerr << "Invalid " << expected_type << " header.\n";
+            return std::nullopt;
+        }
+
         const auto received = ::recv(socket_fd, incoming.data(), incoming.size(), 0);
         if (received == -1) {
             if (errno == EINTR) {
@@ -32,7 +42,7 @@ std::optional<std::uint64_t> receiveClientId(int socket_fd) {
             return std::nullopt;
         }
         if (received == 0) {
-            std::cerr << "Server closed before sending a complete HELLO frame.\n";
+            std::cerr << "Server closed before sending a complete " << expected_type << " frame.\n";
             return std::nullopt;
         }
 
@@ -42,21 +52,6 @@ std::optional<std::uint64_t> receiveClientId(int socket_fd) {
             std::cerr << "Receive buffer is full.\n";
             return std::nullopt;
         }
-
-        const auto frame = rialto::net::peekFrame(buffer.bytes());
-        if (frame.status == rialto::net::FrameStatus::NeedMore) {
-            continue;
-        }
-        if (frame.status == rialto::net::FrameStatus::InvalidHeader) {
-            std::cerr << "Invalid HELLO header.\n";
-            return std::nullopt;
-        }
-
-        const auto client_id = rialto::net::decodeHello(buffer.bytes().first(frame.frame_size));
-        if (!client_id) {
-            std::cerr << "Expected a HELLO frame from the server.\n";
-        }
-        return client_id;
     }
 }
 
@@ -81,15 +76,41 @@ int main() {
         return 1;
     }
 
-    const auto client_id = receiveClientId(client_socket.get());
-    if (!client_id) {
+    rialto::net::ReceiveBuffer buffer;
+    const auto hello = receiveFrame(client_socket.get(), buffer, "HELLO");
+    if (!hello) {
         return 1;
     }
+    const auto client_id = rialto::net::decodeHello(*hello);
+    if (!client_id) {
+        std::cerr << "Expected a HELLO frame from the server.\n";
+        return 1;
+    }
+    buffer.consume(hello->size());
 
     std::cout << "Client ID: " << *client_id << '\n';
-    constexpr auto order = rialto::net::encodeNewLimit(1, 0, 100, 10);
+    constexpr std::uint64_t order_id = 1;
+    constexpr auto order = rialto::net::encodeNewLimit(order_id, 0, 100, 10);
     if (!rialto::net::sendAll(client_socket.get(), order)) {
         return 1;
     }
+
+    const auto reply = receiveFrame(client_socket.get(), buffer, "ACCEPTED");
+    if (!reply) {
+        return 1;
+    }
+    const auto accepted = rialto::net::decodeAccepted(*reply);
+    if (!accepted) {
+        std::cerr << "Expected an ACCEPTED frame from the server.\n";
+        return 1;
+    }
+    if (accepted->order_id != order_id) {
+        std::cerr << "ACCEPTED reply has an unexpected order ID.\n";
+        return 1;
+    }
+
+    std::cout << "ACCEPTED order_id=" << accepted->order_id
+              << " command_sequence=" << accepted->command_sequence
+              << " event_sequence=" << accepted->event_sequence << '\n';
     return 0;
 }
