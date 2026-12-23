@@ -45,6 +45,21 @@ bool rejectOrder(int socket_fd, const rialto::OrderBook& book, const rialto::Ord
     return rialto::net::sendAll(socket_fd, rejected);
 }
 
+bool sendTradeFills(int socket_fd, const rialto::Trade& trade, std::uint64_t command_sequence,
+                    std::uint64_t& event_sequence) {
+    const auto price_ticks = static_cast<std::uint64_t>(trade.price);
+    const auto trade_id = event_sequence + 1;
+    const auto buy_fill = rialto::net::encodeFill(command_sequence, ++event_sequence, trade.buy_key.order_id,
+                                                trade_id, price_ticks, trade.quantity, trade.buy_remaining);
+    if (!rialto::net::sendAll(socket_fd, buy_fill)) {
+        return false;
+    }
+
+    const auto sell_fill = rialto::net::encodeFill(command_sequence, ++event_sequence, trade.sell_key.order_id,
+                                                 trade_id, price_ticks, trade.quantity, trade.sell_remaining);
+    return rialto::net::sendAll(socket_fd, sell_fill);
+}
+
 bool submitLimitOrder(int socket_fd, rialto::OrderBook& book, rialto::ClientId client_id,
                       const rialto::net::NewLimitFields& fields, std::uint64_t command_sequence,
                       std::uint64_t& event_sequence) {
@@ -79,6 +94,11 @@ bool submitLimitOrder(int socket_fd, rialto::OrderBook& book, rialto::ClientId c
     const auto accepted = rialto::net::encodeAccepted(command_sequence, ++event_sequence, key.order_id);
     if (!rialto::net::sendAll(socket_fd, accepted)) {
         return false;
+    }
+    for (const auto& trade : *trades) {
+        if (!sendTradeFills(socket_fd, trade, command_sequence, event_sequence)) {
+            return false;
+        }
     }
     if (!resting) {
         return true;
