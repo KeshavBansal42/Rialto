@@ -51,5 +51,7 @@ namespace rialto
         OrderKey sell_key;
         Quantity quantity;
         Price price;
+        Quantity buy_remaining;
+        Quantity sell_remaining;
     };
 } // namespace rialto

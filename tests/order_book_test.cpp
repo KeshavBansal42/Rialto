@@ -88,6 +88,47 @@ bool testSamePriceFifo() {
     return true;
 }
 
+bool testRemainingQuantitiesAfterEachFill() {
+    rialto::OrderBook book;
+    const rialto::LimitOrder first_sell{{1, 7}, rialto::Side::Sell, 100, 3};
+    const rialto::LimitOrder second_sell{{2, 7}, rialto::Side::Sell, 101, 5};
+    rialto::LimitOrder buy{{3, 8}, rialto::Side::Buy, 101, 6};
+
+    if (!book.addOrder(first_sell) || !book.addOrder(second_sell)) {
+        std::cerr << "Could not add the two sells for the per-fill remaining quantity test.\n";
+        return false;
+    }
+
+    const auto trades = book.matchLimitOrder(buy);
+    if (!trades || trades->size() != 2) {
+        std::cerr << "Expected the limit buy to trade against both sells.\n";
+        return false;
+    }
+
+    const auto& first = (*trades)[0];
+    if (first.buy_key != buy.key || first.sell_key != first_sell.key || first.price != 100 ||
+        first.quantity != 3 || first.buy_remaining != 3 || first.sell_remaining != 0) {
+        std::cerr << "Expected the first fill to leave 3 for the buyer and 0 for the first seller.\n";
+        return false;
+    }
+    const auto& second = (*trades)[1];
+    if (second.buy_key != buy.key || second.sell_key != second_sell.key || second.price != 101 ||
+        second.quantity != 3 || second.buy_remaining != 0 || second.sell_remaining != 2) {
+        std::cerr << "Expected the second fill to leave 0 for the buyer and 2 for the second seller.\n";
+        return false;
+    }
+
+    const auto resting = book.restingOrder(second_sell.key);
+    if (buy.quantity != 0 || book.hasOrder(first_sell.key) || book.hasOrder(buy.key) ||
+        book.restingOrderCount() != 1 || !resting || resting->quantity != 2) {
+        std::cerr << "Expected only the second seller's 2 remaining units to rest.\n";
+        return false;
+    }
+
+    std::cout << "Per-fill remaining quantities test passed.\n";
+    return true;
+}
+
 bool testMarketRemainder() {
     rialto::OrderBook book;
     const rialto::LimitOrder resting_buy{{1, 7}, rialto::Side::Buy, 105, 3};
@@ -105,8 +146,8 @@ bool testMarketRemainder() {
     }
 
     const rialto::Trade& trade = trades->front();
-    if (trade.price != 105 || trade.quantity != 3) {
-        std::cerr << "Expected the market sell to fill 3 units at 105.\n";
+    if (trade.price != 105 || trade.quantity != 3 || trade.buy_remaining != 0 || trade.sell_remaining != 2) {
+        std::cerr << "Expected 3 units filled at 105, with 0 left for the buyer and 2 for the seller.\n";
         return false;
     }
     if (sell.quantity != 2) {
@@ -330,6 +371,7 @@ bool testWideLevelQuantity() {
 int main() {
     const bool limit_buy_passed = testLimitBuy();
     const bool fifo_passed = testSamePriceFifo();
+    const bool fill_remainders_passed = testRemainingQuantitiesAfterEachFill();
     const bool market_remainder_passed = testMarketRemainder();
     const bool cancellation_passed = testCancelPartiallyFilledOrder();
     const bool order_id_history_passed = testOrderIdHistoryAcrossOrderTypes();
@@ -337,9 +379,9 @@ int main() {
     const bool client_cancellation_passed = testCancellationIsClientScoped();
     const bool empty_market_passed = testMarketOrdersOnEmptyBook();
     const bool wide_quantity_passed = testWideLevelQuantity();
-    if (!limit_buy_passed || !fifo_passed || !market_remainder_passed || !cancellation_passed ||
-        !order_id_history_passed || !invalid_orders_passed || !client_cancellation_passed ||
-        !empty_market_passed || !wide_quantity_passed) {
+    if (!limit_buy_passed || !fifo_passed || !fill_remainders_passed || !market_remainder_passed ||
+        !cancellation_passed || !order_id_history_passed || !invalid_orders_passed ||
+        !client_cancellation_passed || !empty_market_passed || !wide_quantity_passed) {
         return 1;
     }
     return 0;

@@ -53,16 +53,18 @@ namespace rialto
                 return std::nullopt;
             }
 
+            quantity -= fill_quantity;
+            resting_sell.quantity -= fill_quantity;
+            level.total_quantity -= fill_quantity;
+
             const Trade trade{
                 .buy_key = key,
                 .sell_key = resting_sell.key,
                 .quantity = fill_quantity,
                 .price = resting_sell.price,
+                .buy_remaining = quantity,
+                .sell_remaining = resting_sell.quantity,
             };
-
-            quantity -= fill_quantity;
-            resting_sell.quantity -= fill_quantity;
-            level.total_quantity -= fill_quantity;
 
             if (resting_sell.quantity == 0) {
                 order_index_.erase(trade.sell_key);
@@ -92,16 +94,18 @@ namespace rialto
                 return std::nullopt;
             }
 
+            quantity -= fill_quantity;
+            resting_buy.quantity -= fill_quantity;
+            level.total_quantity -= fill_quantity;
+
             const Trade trade{
                 .buy_key = resting_buy.key,
                 .sell_key = key,
                 .quantity = fill_quantity,
                 .price = resting_buy.price,
+                .buy_remaining = resting_buy.quantity,
+                .sell_remaining = quantity,
             };
-
-            quantity -= fill_quantity;
-            resting_buy.quantity -= fill_quantity;
-            level.total_quantity -= fill_quantity;
 
             if (resting_buy.quantity == 0) {
                 order_index_.erase(trade.buy_key);

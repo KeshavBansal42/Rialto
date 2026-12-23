@@ -105,16 +105,20 @@ std::optional<rialto::Trade> referenceMatchOnce(
 
     const auto resting = resting_orders.begin() + static_cast<std::ptrdiff_t>(*best_index);
     const rialto::Quantity fill_quantity = std::min(remaining, resting->quantity);
+    const rialto::Quantity incoming_after_fill = remaining - fill_quantity;
+    const rialto::Quantity resting_after_fill = resting->quantity - fill_quantity;
     const bool buying = side == rialto::Side::Buy;
     const rialto::Trade trade{
         .buy_key = buying ? key : resting->key,
         .sell_key = buying ? resting->key : key,
         .quantity = fill_quantity,
         .price = resting->price,
+        .buy_remaining = buying ? incoming_after_fill : resting_after_fill,
+        .sell_remaining = buying ? resting_after_fill : incoming_after_fill,
     };
 
-    remaining -= fill_quantity;
-    resting->quantity -= fill_quantity;
+    remaining = incoming_after_fill;
+    resting->quantity = resting_after_fill;
     if (resting->quantity == 0) {
         resting_orders.erase(resting);
     }
@@ -183,7 +187,8 @@ private:
 
 bool sameTrade(const rialto::Trade& left, const rialto::Trade& right) {
     return left.buy_key == right.buy_key && left.sell_key == right.sell_key &&
-           left.quantity == right.quantity && left.price == right.price;
+           left.quantity == right.quantity && left.price == right.price &&
+           left.buy_remaining == right.buy_remaining && left.sell_remaining == right.sell_remaining;
 }
 
 bool sameResult(const std::optional<std::vector<rialto::Trade>>& actual,
