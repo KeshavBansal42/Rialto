@@ -80,4 +80,12 @@ if(BUILD_TESTING)
 
     add_test(NAME engine_worker_test COMMAND engine_worker_test)
     set_tests_properties(engine_worker_test PROPERTIES TIMEOUT 10)
+
+    add_executable(engine_worker_epoll_test tests/engine_worker_epoll_test.cpp)
+    target_compile_features(engine_worker_epoll_test PRIVATE cxx_std_20)
+    target_include_directories(engine_worker_epoll_test PRIVATE include apps)
+    target_link_libraries(engine_worker_epoll_test PRIVATE Threads::Threads)
+
+    add_test(NAME engine_worker_epoll_test COMMAND engine_worker_epoll_test)
+    set_tests_properties(engine_worker_epoll_test PROPERTIES TIMEOUT 10)
 endif()

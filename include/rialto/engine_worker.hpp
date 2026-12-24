@@ -6,17 +6,23 @@
 
 namespace rialto {
 
-inline void runEngineWorker(BoundedQueue<EngineCommand>& commands,
-                            BoundedQueue<EngineReply>& replies) {
+template <typename NotifyReply>
+void runEngineWorker(BoundedQueue<EngineCommand>& commands, BoundedQueue<EngineReply>& replies,
+                     NotifyReply notify_reply) {
     Engine engine;
     while (const auto command = commands.waitPop()) {
-        if (!replies.waitPush(processEngineCommand(engine, *command))) {
+        if (!replies.waitPush(processEngineCommand(engine, *command)) || !notify_reply()) {
             commands.close();
             break;
         }
     }
 
     replies.close();
+}
+
+inline void runEngineWorker(BoundedQueue<EngineCommand>& commands,
+                            BoundedQueue<EngineReply>& replies) {
+    runEngineWorker(commands, replies, [] { return true; });
 }
 
 } // namespace rialto
