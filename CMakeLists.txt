@@ -64,9 +64,12 @@ if(BUILD_TESTING)
 
     add_test(NAME round_trip_stats_test COMMAND round_trip_stats_test)
 
+    find_package(Threads REQUIRED)
     add_executable(bounded_queue_test tests/bounded_queue_test.cpp)
     target_compile_features(bounded_queue_test PRIVATE cxx_std_20)
     target_include_directories(bounded_queue_test PRIVATE include)
+    target_link_libraries(bounded_queue_test PRIVATE Threads::Threads)
 
     add_test(NAME bounded_queue_test COMMAND bounded_queue_test)
+    set_tests_properties(bounded_queue_test PROPERTIES TIMEOUT 10)
 endif()

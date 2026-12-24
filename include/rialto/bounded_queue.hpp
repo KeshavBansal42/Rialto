@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <mutex>
 #include <optional>
 #include <queue>
 
@@ -11,6 +12,7 @@ public:
     explicit BoundedQueue(std::size_t capacity) : capacity_(capacity) {}
 
     bool tryPush(int value) {
+        const std::lock_guard lock(mutex_);
         if (items_.size() == capacity_) {
             return false;
         }
@@ -20,6 +22,7 @@ public:
     }
 
     std::optional<int> tryPop() {
+        const std::lock_guard lock(mutex_);
         if (items_.empty()) {
             return std::nullopt;
         }
@@ -31,6 +34,7 @@ public:
 
 private:
     std::size_t capacity_;
+    std::mutex mutex_;
     std::queue<int> items_;
 };
 
