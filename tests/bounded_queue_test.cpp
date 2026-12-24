@@ -49,12 +49,7 @@ bool testProducerAndConsumer() {
     });
     std::thread consumer([&queue, &received] {
         for (int& value : received) {
-            auto item = queue.tryPop();
-            while (!item) {
-                std::this_thread::yield();
-                item = queue.tryPop();
-            }
-            value = *item;
+            value = queue.waitPop();
         }
     });
 
