@@ -89,4 +89,13 @@ if(BUILD_TESTING)
 
     add_test(NAME engine_worker_epoll_test COMMAND engine_worker_epoll_test)
     set_tests_properties(engine_worker_epoll_test PROPERTIES TIMEOUT 10)
+
+    add_executable(server_shutdown_test tests/server_shutdown_test.cpp)
+    target_compile_features(server_shutdown_test PRIVATE cxx_std_20)
+    target_include_directories(server_shutdown_test PRIVATE include apps)
+    target_link_libraries(server_shutdown_test PRIVATE Threads::Threads)
+    add_dependencies(server_shutdown_test rialto_server)
+
+    add_test(NAME server_shutdown_test COMMAND server_shutdown_test $<TARGET_FILE:rialto_server>)
+    set_tests_properties(server_shutdown_test PROPERTIES TIMEOUT 15)
 endif()
