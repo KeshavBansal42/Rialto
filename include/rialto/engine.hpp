@@ -36,6 +36,14 @@ using CancelOrderResult = std::variant<Quantity, OrderRejection>;
 
 using EngineCommandResult = std::variant<AcceptedLimitOrder, AcceptedMarketOrder, Quantity, OrderRejection>;
 
+struct EngineReply {
+    OrderKey key;
+    std::uint64_t command_sequence;
+    EngineCommandResult result;
+    std::optional<Price> best_bid;
+    std::size_t resting_order_count;
+};
+
 inline LimitOrderResult processLimitOrder(OrderBook& book, ClientId client_id,
                                           const NewLimitFields& fields) {
     if (fields.wire_side > 1 || fields.price_ticks == 0 ||
@@ -130,5 +138,17 @@ public:
 private:
     OrderBook book_;
 };
+
+inline EngineReply processEngineCommand(Engine& engine, const EngineCommand& command) {
+    const auto order_id = std::visit([](const auto& fields) { return fields.order_id; }, command.payload);
+    auto result = engine.processCommand(command);
+    return {
+        .key = {command.client_id, order_id},
+        .command_sequence = command.command_sequence,
+        .result = std::move(result),
+        .best_bid = engine.bestBid(),
+        .resting_order_count = engine.restingOrderCount(),
+    };
+}
 
 } // namespace rialto

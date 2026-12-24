@@ -156,13 +156,14 @@ const char* sideName(std::uint8_t wire_side) {
     }
 }
 
-void rejectOrder(Clients& clients, const rialto::Engine& engine, const rialto::OrderKey& key,
-                 std::uint64_t command_sequence, std::uint64_t event_sequence, std::uint16_t reason) {
+void rejectOrder(Clients& clients, const rialto::EngineReply& reply, std::uint64_t event_sequence,
+                 std::uint16_t reason) {
+    const auto& key = reply.key;
     std::cout << "REJECTED client_id=" << key.client_id << " order_id=" << key.order_id
               << " reason=" << reason << '\n';
-    std::cout << "Order book empty: " << (engine.empty() ? "yes" : "no") << '\n';
+    std::cout << "Order book empty: " << (reply.resting_order_count == 0 ? "yes" : "no") << '\n';
 
-    const auto rejected = rialto::net::encodeRejected(command_sequence, event_sequence, key.order_id, reason);
+    const auto rejected = rialto::net::encodeRejected(reply.command_sequence, event_sequence, key.order_id, reason);
     sendToClient(clients, key.client_id, rejected);
 }
 
@@ -200,9 +201,9 @@ void sendAcceptedAndFills(Clients& clients, const rialto::OrderKey& key, std::sp
     }
 }
 
-void sendLimitResult(Clients& clients, const rialto::Engine& engine, const rialto::OrderKey& key,
-                     const rialto::AcceptedLimitOrder& result, std::uint64_t command_sequence,
-                     std::uint64_t& event_sequence) {
+void sendLimitResult(Clients& clients, const rialto::EngineReply& reply,
+                     const rialto::AcceptedLimitOrder& result, std::uint64_t& event_sequence) {
+    const auto& key = reply.key;
     const auto& [trades, resting] = result;
     std::cout << "ACCEPTED client_id=" << key.client_id << " order_id=" << key.order_id
               << " trades=" << trades.size() << '\n';
@@ -210,62 +211,53 @@ void sendLimitResult(Clients& clients, const rialto::Engine& engine, const rialt
         std::cout << "RESTED client_id=" << resting->key.client_id << " order_id=" << resting->key.order_id
                   << " price_ticks=" << resting->price << " quantity=" << resting->quantity << '\n';
     }
-    if (const auto best_bid = engine.bestBid()) {
-        std::cout << "Best bid: " << *best_bid << '\n';
+    if (reply.best_bid) {
+        std::cout << "Best bid: " << *reply.best_bid << '\n';
     }
 
-    sendAcceptedAndFills(clients, key, trades, command_sequence, event_sequence);
+    sendAcceptedAndFills(clients, key, trades, reply.command_sequence, event_sequence);
     if (resting) {
-        const auto rested = rialto::net::encodeRested(command_sequence, ++event_sequence,
+        const auto rested = rialto::net::encodeRested(reply.command_sequence, ++event_sequence,
                                                      resting->key.order_id, resting->quantity);
         sendToClient(clients, key.client_id, rested);
     }
 }
 
-void sendMarketResult(Clients& clients, const rialto::OrderKey& key,
-                      const rialto::AcceptedMarketOrder& result, std::uint64_t command_sequence,
-                      std::uint64_t& event_sequence) {
+void sendMarketResult(Clients& clients, const rialto::EngineReply& reply,
+                      const rialto::AcceptedMarketOrder& result, std::uint64_t& event_sequence) {
+    const auto& key = reply.key;
     const auto& [trades, unfilled] = result;
     std::cout << "ACCEPTED client_id=" << key.client_id << " order_id=" << key.order_id
               << " trades=" << trades.size() << '\n';
-    sendAcceptedAndFills(clients, key, trades, command_sequence, event_sequence);
+    sendAcceptedAndFills(clients, key, trades, reply.command_sequence, event_sequence);
     if (unfilled > 0) {
-        sendCancelled(clients, key, unfilled, market_remainder_reason, command_sequence, event_sequence);
+        sendCancelled(clients, key, unfilled, market_remainder_reason, reply.command_sequence, event_sequence);
     }
 }
 
-rialto::OrderId logRequest(const rialto::CommandPayload& payload) {
+void logRequest(const rialto::CommandPayload& payload) {
     if (const auto* limit = std::get_if<rialto::NewLimitFields>(&payload)) {
         std::cout << "NEW_LIMIT order_id=" << limit->order_id << " side=" << sideName(limit->wire_side)
                   << " price_ticks=" << limit->price_ticks << " quantity=" << limit->quantity << '\n';
-        return limit->order_id;
-    }
-    if (const auto* market = std::get_if<rialto::NewMarketFields>(&payload)) {
+    } else if (const auto* market = std::get_if<rialto::NewMarketFields>(&payload)) {
         std::cout << "NEW_MARKET order_id=" << market->order_id << " side=" << sideName(market->wire_side)
                   << " quantity=" << market->quantity << '\n';
-        return market->order_id;
+    } else {
+        const auto& cancel = std::get<rialto::CancelFields>(payload);
+        std::cout << "CANCEL order_id=" << cancel.order_id << '\n';
     }
-
-    const auto& cancel = std::get<rialto::CancelFields>(payload);
-    std::cout << "CANCEL order_id=" << cancel.order_id << '\n';
-    return cancel.order_id;
 }
 
-void handleRequest(Clients& clients, rialto::Engine& engine, const rialto::EngineCommand& command,
-                   std::uint64_t& event_sequence) {
-    const rialto::OrderKey key{command.client_id, logRequest(command.payload)};
-    const auto result = engine.processCommand(command);
-    const auto command_sequence = command.command_sequence;
-    if (const auto* rejection = std::get_if<rialto::OrderRejection>(&result)) {
-        rejectOrder(clients, engine, key, command_sequence, ++event_sequence,
-                    static_cast<std::uint16_t>(*rejection));
-    } else if (const auto* limit = std::get_if<rialto::AcceptedLimitOrder>(&result)) {
-        sendLimitResult(clients, engine, key, *limit, command_sequence, event_sequence);
-    } else if (const auto* market = std::get_if<rialto::AcceptedMarketOrder>(&result)) {
-        sendMarketResult(clients, key, *market, command_sequence, event_sequence);
+void sendEngineReply(Clients& clients, const rialto::EngineReply& reply, std::uint64_t& event_sequence) {
+    if (const auto* rejection = std::get_if<rialto::OrderRejection>(&reply.result)) {
+        rejectOrder(clients, reply, ++event_sequence, static_cast<std::uint16_t>(*rejection));
+    } else if (const auto* limit = std::get_if<rialto::AcceptedLimitOrder>(&reply.result)) {
+        sendLimitResult(clients, reply, *limit, event_sequence);
+    } else if (const auto* market = std::get_if<rialto::AcceptedMarketOrder>(&reply.result)) {
+        sendMarketResult(clients, reply, *market, event_sequence);
     } else {
-        const auto quantity = std::get<rialto::Quantity>(result);
-        sendCancelled(clients, key, quantity, user_cancel_reason, command_sequence, event_sequence);
+        const auto quantity = std::get<rialto::Quantity>(reply.result);
+        sendCancelled(clients, reply.key, quantity, user_cancel_reason, reply.command_sequence, event_sequence);
     }
 }
 
@@ -300,7 +292,9 @@ void receiveRequests(Clients& clients, rialto::Engine& engine, rialto::ClientId 
                 .command_sequence = ++command_sequence,
                 .payload = *request,
             };
-            handleRequest(clients, engine, command, event_sequence);
+            logRequest(command.payload);
+            const auto reply = rialto::processEngineCommand(engine, command);
+            sendEngineReply(clients, reply, event_sequence);
             continue;
         }
 
