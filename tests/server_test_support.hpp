@@ -1,0 +1,188 @@
+#pragma once
+
+#include <array>
+#include <cerrno>
+#include <chrono>
+#include <csignal>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <optional>
+#include <span>
+#include <string>
+#include <thread>
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include "socket_fd.hpp"
+
+namespace rialto::test {
+
+class ServerProcess {
+public:
+    explicit ServerProcess(const char* path) : output_(std::tmpfile()) {
+        if (!output_) {
+            std::perror("tmpfile");
+            return;
+        }
+
+        pid_ = ::fork();
+        if (pid_ == -1) {
+            std::perror("fork");
+        } else if (pid_ == 0) {
+            const int output_fd = ::fileno(output_);
+            if (::dup2(output_fd, STDOUT_FILENO) != -1) {
+                if (output_fd != STDOUT_FILENO) {
+                    ::close(output_fd);
+                }
+                ::execl(path, path, static_cast<char*>(nullptr));
+                std::perror("execl rialto_server");
+            } else {
+                std::perror("dup2");
+            }
+            ::_exit(1);
+        }
+    }
+
+    ServerProcess(const ServerProcess&) = delete;
+    ServerProcess& operator=(const ServerProcess&) = delete;
+
+    ~ServerProcess() {
+        if (pid_ > 0) {
+            ::kill(pid_, SIGKILL);
+            while (::waitpid(pid_, nullptr, 0) == -1 && errno == EINTR) {
+            }
+        }
+        if (output_) {
+            std::fclose(output_);
+        }
+    }
+
+    std::string readOutput() const {
+        std::string output;
+        if (!output_) {
+            return output;
+        }
+
+        std::array<char, 4096> chunk;
+        off_t offset = 0;
+        while (true) {
+            const auto count = ::pread(::fileno(output_), chunk.data(), chunk.size(), offset);
+            if (count == -1 && errno == EINTR) {
+                continue;
+            }
+            if (count <= 0) {
+                return output;
+            }
+            output.append(chunk.data(), static_cast<std::size_t>(count));
+            offset += count;
+        }
+    }
+
+    bool waitForStartup() {
+        using namespace std::chrono_literals;
+        const auto deadline = std::chrono::steady_clock::now() + 2s;
+        while (pid_ > 0 && std::chrono::steady_clock::now() < deadline) {
+            if (readOutput().starts_with("Listening on 127.0.0.1:9000\n")) {
+                return true;
+            }
+            pollExit();
+            std::this_thread::sleep_for(10ms);
+        }
+        return false;
+    }
+
+    bool interrupt() const {
+        return pid_ > 0 && ::kill(pid_, SIGINT) == 0;
+    }
+
+    bool waitForSuccessfulExit() {
+        using namespace std::chrono_literals;
+        const auto deadline = std::chrono::steady_clock::now() + 3s;
+        while (pid_ > 0 && std::chrono::steady_clock::now() < deadline) {
+            pollExit();
+            if (pid_ > 0) {
+                std::this_thread::sleep_for(10ms);
+            }
+        }
+        return status_ && WIFEXITED(*status_) && WEXITSTATUS(*status_) == 0;
+    }
+
+private:
+    void pollExit() {
+        int status = 0;
+        const auto exited = ::waitpid(pid_, &status, WNOHANG);
+        if (exited == pid_) {
+            pid_ = -1;
+            status_ = status;
+        } else if (exited == -1 && errno == ECHILD) {
+            pid_ = -1;
+        }
+    }
+
+    std::FILE* output_;
+    pid_t pid_ = -1;
+    std::optional<int> status_;
+};
+
+inline SocketFd connectClient() {
+    SocketFd client(::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0));
+    if (client.get() == -1) {
+        std::perror("socket");
+        return client;
+    }
+
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port = htons(9000);
+    if (::connect(client.get(), reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == -1) {
+        std::perror("connect");
+        return SocketFd(-1);
+    }
+    return client;
+}
+
+inline bool waitForInput(int fd) {
+    pollfd watched{fd, POLLIN, 0};
+    int ready;
+    do {
+        ready = ::poll(&watched, 1, 2000);
+    } while (ready == -1 && errno == EINTR);
+    return ready == 1;
+}
+
+inline bool readBytes(int fd, std::span<std::uint8_t> bytes) {
+    while (!bytes.empty()) {
+        if (!waitForInput(fd)) {
+            return false;
+        }
+        const auto count = ::read(fd, bytes.data(), bytes.size());
+        if (count == -1 && errno == EINTR) {
+            continue;
+        }
+        if (count <= 0) {
+            return false;
+        }
+        bytes = bytes.subspan(static_cast<std::size_t>(count));
+    }
+    return true;
+}
+
+template <std::size_t Size>
+bool expectBytes(int fd, const std::array<std::uint8_t, Size>& expected) {
+    std::array<std::uint8_t, Size> actual;
+    return readBytes(fd, actual) && actual == expected;
+}
+
+inline bool expectEof(int fd) {
+    char extra;
+    return waitForInput(fd) && ::read(fd, &extra, 1) == 0;
+}
+
+} // namespace rialto::test
