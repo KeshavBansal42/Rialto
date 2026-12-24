@@ -58,20 +58,124 @@ std::optional<std::span<const std::uint8_t>> receiveFrame(
     }
 }
 
+bool parseUnsigned(std::string_view argument, std::uint32_t& value) {
+    const auto* end = argument.data() + argument.size();
+    const auto parsed = std::from_chars(argument.data(), end, value);
+    return parsed.ec == std::errc{} && parsed.ptr == end;
+}
+
+enum class CycleResult { Completed, Rejected, Failed };
+
+CycleResult runOrderAndCancel(int socket_fd, rialto::net::ReceiveBuffer& buffer,
+                              std::uint64_t order_id, std::uint32_t quantity) {
+    const auto order = rialto::net::encodeNewLimit(order_id, 0, 100, quantity);
+    const auto send_time = std::chrono::steady_clock::now();
+    if (!rialto::net::sendAll(socket_fd, order)) {
+        return CycleResult::Failed;
+    }
+
+    const auto reply = receiveFrame(socket_fd, buffer, "order reply");
+    if (!reply) {
+        return CycleResult::Failed;
+    }
+    if (const auto rejected = rialto::net::decodeRejected(*reply)) {
+        if (rejected->order_id != order_id) {
+            std::cerr << "REJECTED reply has an unexpected order ID.\n";
+            return CycleResult::Failed;
+        }
+        std::cout << "REJECTED order_id=" << rejected->order_id << " reason=" << rejected->reason
+                  << " command_sequence=" << rejected->command_sequence
+                  << " event_sequence=" << rejected->event_sequence << '\n';
+        return CycleResult::Rejected;
+    }
+
+    const auto accepted = rialto::net::decodeAccepted(*reply);
+    if (!accepted) {
+        std::cerr << "Expected an ACCEPTED or REJECTED frame from the server.\n";
+        return CycleResult::Failed;
+    }
+    if (accepted->order_id != order_id) {
+        std::cerr << "ACCEPTED reply has an unexpected order ID.\n";
+        return CycleResult::Failed;
+    }
+    buffer.consume(reply->size());
+
+    const auto rested_frame = receiveFrame(socket_fd, buffer, "RESTED");
+    if (!rested_frame) {
+        return CycleResult::Failed;
+    }
+    const auto rested = rialto::net::decodeRested(*rested_frame);
+    if (!rested) {
+        std::cerr << "Expected a RESTED frame from the server.\n";
+        return CycleResult::Failed;
+    }
+    if (rested->order_id != order_id || rested->command_sequence != accepted->command_sequence ||
+        rested->event_sequence <= accepted->event_sequence) {
+        std::cerr << "RESTED reply has an unexpected order ID or sequence.\n";
+        return CycleResult::Failed;
+    }
+
+    const auto elapsed = std::chrono::steady_clock::now() - send_time;
+    const auto round_trip = std::chrono::duration_cast<std::chrono::microseconds>(elapsed);
+    buffer.consume(rested_frame->size());
+
+    std::cout << "ACCEPTED order_id=" << accepted->order_id
+              << " command_sequence=" << accepted->command_sequence
+              << " event_sequence=" << accepted->event_sequence << '\n';
+    std::cout << "RESTED order_id=" << rested->order_id << " remaining=" << rested->remaining
+              << " command_sequence=" << rested->command_sequence
+              << " event_sequence=" << rested->event_sequence << '\n';
+    std::cout << "Order round trip: " << round_trip.count() << " us\n";
+
+    const auto cancel = rialto::net::encodeCancel(order_id);
+    if (!rialto::net::sendAll(socket_fd, cancel)) {
+        return CycleResult::Failed;
+    }
+
+    const auto cancelled_frame = receiveFrame(socket_fd, buffer, "CANCELLED");
+    if (!cancelled_frame) {
+        return CycleResult::Failed;
+    }
+    const auto cancelled = rialto::net::decodeCancelled(*cancelled_frame);
+    if (!cancelled) {
+        std::cerr << "Expected a CANCELLED frame from the server.\n";
+        return CycleResult::Failed;
+    }
+
+    constexpr std::uint16_t user_cancel_reason = 6;
+    if (cancelled->order_id != order_id || cancelled->command_sequence <= rested->command_sequence ||
+        cancelled->event_sequence <= rested->event_sequence ||
+        cancelled->cancelled_quantity != rested->remaining || cancelled->reason != user_cancel_reason) {
+        std::cerr << "CANCELLED reply has an unexpected order ID, sequence, quantity, or reason.\n";
+        return CycleResult::Failed;
+    }
+    buffer.consume(cancelled_frame->size());
+
+    std::cout << "CANCELLED order_id=" << cancelled->order_id
+              << " cancelled_quantity=" << cancelled->cancelled_quantity
+              << " reason=" << cancelled->reason
+              << " command_sequence=" << cancelled->command_sequence
+              << " event_sequence=" << cancelled->event_sequence << '\n';
+    return CycleResult::Completed;
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
+    if (argc > 3) {
+        std::cerr << "Usage: rialto_client [quantity [sample_count]]\n";
+        return 1;
+    }
+
     std::uint32_t quantity = 10;
-    if (argc == 2) {
-        const std::string_view argument{argv[1]};
-        const auto* end = argument.data() + argument.size();
-        const auto parsed = std::from_chars(argument.data(), end, quantity);
-        if (parsed.ec != std::errc{} || parsed.ptr != end) {
-            std::cerr << "Quantity must be a 32-bit unsigned integer.\n";
-            return 1;
-        }
-    } else if (argc != 1) {
-        std::cerr << "Usage: rialto_client [quantity]\n";
+    if (argc >= 2 && !parseUnsigned(argv[1], quantity)) {
+        std::cerr << "Quantity must be a 32-bit unsigned integer.\n";
+        return 1;
+    }
+
+    std::uint32_t sample_count = 1;
+    if (argc == 3 && (!parseUnsigned(argv[2], sample_count) || sample_count == 0)) {
+        std::cerr << "Sample count must be a positive 32-bit unsigned integer.\n";
         return 1;
     }
 
@@ -106,93 +210,15 @@ int main(int argc, char* argv[]) {
     buffer.consume(hello->size());
 
     std::cout << "Client ID: " << *client_id << '\n';
-    constexpr std::uint64_t order_id = 1;
-    const auto order = rialto::net::encodeNewLimit(order_id, 0, 100, quantity);
-    const auto send_time = std::chrono::steady_clock::now();
-    if (!rialto::net::sendAll(client_socket.get(), order)) {
-        return 1;
-    }
-
-    const auto reply = receiveFrame(client_socket.get(), buffer, "order reply");
-    if (!reply) {
-        return 1;
-    }
-    if (const auto rejected = rialto::net::decodeRejected(*reply)) {
-        if (rejected->order_id != order_id) {
-            std::cerr << "REJECTED reply has an unexpected order ID.\n";
-            return 1;
+    for (std::uint64_t order_id = 1; order_id <= sample_count; ++order_id) {
+        switch (runOrderAndCancel(client_socket.get(), buffer, order_id, quantity)) {
+            case CycleResult::Completed:
+                break;
+            case CycleResult::Rejected:
+                return sample_count == 1 ? 0 : 1;
+            case CycleResult::Failed:
+                return 1;
         }
-        std::cout << "REJECTED order_id=" << rejected->order_id << " reason=" << rejected->reason
-                  << " command_sequence=" << rejected->command_sequence
-                  << " event_sequence=" << rejected->event_sequence << '\n';
-        return 0;
     }
-
-    const auto accepted = rialto::net::decodeAccepted(*reply);
-    if (!accepted) {
-        std::cerr << "Expected an ACCEPTED or REJECTED frame from the server.\n";
-        return 1;
-    }
-    if (accepted->order_id != order_id) {
-        std::cerr << "ACCEPTED reply has an unexpected order ID.\n";
-        return 1;
-    }
-    buffer.consume(reply->size());
-
-    const auto rested_frame = receiveFrame(client_socket.get(), buffer, "RESTED");
-    if (!rested_frame) {
-        return 1;
-    }
-    const auto rested = rialto::net::decodeRested(*rested_frame);
-    if (!rested) {
-        std::cerr << "Expected a RESTED frame from the server.\n";
-        return 1;
-    }
-    if (rested->order_id != order_id || rested->command_sequence != accepted->command_sequence ||
-        rested->event_sequence <= accepted->event_sequence) {
-        std::cerr << "RESTED reply has an unexpected order ID or sequence.\n";
-        return 1;
-    }
-
-    const auto elapsed = std::chrono::steady_clock::now() - send_time;
-    const auto round_trip = std::chrono::duration_cast<std::chrono::microseconds>(elapsed);
-    buffer.consume(rested_frame->size());
-
-    std::cout << "ACCEPTED order_id=" << accepted->order_id
-              << " command_sequence=" << accepted->command_sequence
-              << " event_sequence=" << accepted->event_sequence << '\n';
-    std::cout << "RESTED order_id=" << rested->order_id << " remaining=" << rested->remaining
-              << " command_sequence=" << rested->command_sequence
-              << " event_sequence=" << rested->event_sequence << '\n';
-    std::cout << "Order round trip: " << round_trip.count() << " us\n";
-
-    const auto cancel = rialto::net::encodeCancel(order_id);
-    if (!rialto::net::sendAll(client_socket.get(), cancel)) {
-        return 1;
-    }
-
-    const auto cancelled_frame = receiveFrame(client_socket.get(), buffer, "CANCELLED");
-    if (!cancelled_frame) {
-        return 1;
-    }
-    const auto cancelled = rialto::net::decodeCancelled(*cancelled_frame);
-    if (!cancelled) {
-        std::cerr << "Expected a CANCELLED frame from the server.\n";
-        return 1;
-    }
-
-    constexpr std::uint16_t user_cancel_reason = 6;
-    if (cancelled->order_id != order_id || cancelled->command_sequence <= rested->command_sequence ||
-        cancelled->event_sequence <= rested->event_sequence ||
-        cancelled->cancelled_quantity != rested->remaining || cancelled->reason != user_cancel_reason) {
-        std::cerr << "CANCELLED reply has an unexpected order ID, sequence, quantity, or reason.\n";
-        return 1;
-    }
-
-    std::cout << "CANCELLED order_id=" << cancelled->order_id
-              << " cancelled_quantity=" << cancelled->cancelled_quantity
-              << " reason=" << cancelled->reason
-              << " command_sequence=" << cancelled->command_sequence
-              << " event_sequence=" << cancelled->event_sequence << '\n';
     return 0;
 }
