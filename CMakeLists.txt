@@ -57,4 +57,10 @@ if(BUILD_TESTING)
     target_include_directories(engine_test PRIVATE include)
 
     add_test(NAME engine_test COMMAND engine_test)
+
+    add_executable(round_trip_stats_test tests/round_trip_stats_test.cpp)
+    target_compile_features(round_trip_stats_test PRIVATE cxx_std_20)
+    target_include_directories(round_trip_stats_test PRIVATE apps)
+
+    add_test(NAME round_trip_stats_test COMMAND round_trip_stats_test)
 endif()

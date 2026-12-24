@@ -1,3 +1,4 @@
+#include "round_trip_stats.hpp"
 #include "socket_fd.hpp"
 
 #include <array>
@@ -7,11 +8,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <iomanip>
 #include <iostream>
 #include <optional>
 #include <span>
 #include <string_view>
 #include <system_error>
+#include <vector>
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -67,7 +70,8 @@ bool parseUnsigned(std::string_view argument, std::uint32_t& value) {
 enum class CycleResult { Completed, Rejected, Failed };
 
 CycleResult runOrderAndCancel(int socket_fd, rialto::net::ReceiveBuffer& buffer,
-                              std::uint64_t order_id, std::uint32_t quantity) {
+                              std::uint64_t order_id, std::uint32_t quantity,
+                              std::chrono::microseconds& round_trip) {
     const auto order = rialto::net::encodeNewLimit(order_id, 0, 100, quantity);
     const auto send_time = std::chrono::steady_clock::now();
     if (!rialto::net::sendAll(socket_fd, order)) {
@@ -116,7 +120,7 @@ CycleResult runOrderAndCancel(int socket_fd, rialto::net::ReceiveBuffer& buffer,
     }
 
     const auto elapsed = std::chrono::steady_clock::now() - send_time;
-    const auto round_trip = std::chrono::duration_cast<std::chrono::microseconds>(elapsed);
+    round_trip = std::chrono::duration_cast<std::chrono::microseconds>(elapsed);
     buffer.consume(rested_frame->size());
 
     std::cout << "ACCEPTED order_id=" << accepted->order_id
@@ -210,9 +214,12 @@ int main(int argc, char* argv[]) {
     buffer.consume(hello->size());
 
     std::cout << "Client ID: " << *client_id << '\n';
+    std::vector<std::chrono::microseconds> samples;
     for (std::uint64_t order_id = 1; order_id <= sample_count; ++order_id) {
-        switch (runOrderAndCancel(client_socket.get(), buffer, order_id, quantity)) {
+        std::chrono::microseconds round_trip{};
+        switch (runOrderAndCancel(client_socket.get(), buffer, order_id, quantity, round_trip)) {
             case CycleResult::Completed:
+                samples.push_back(round_trip);
                 break;
             case CycleResult::Rejected:
                 return sample_count == 1 ? 0 : 1;
@@ -220,5 +227,10 @@ int main(int argc, char* argv[]) {
                 return 1;
         }
     }
+
+    const auto summary = rialto::sortAndSummarizeRoundTrips(samples);
+    std::cout << "Round trip summary: samples=" << samples.size()
+              << " p50=" << std::fixed << std::setprecision(1) << summary.p50_us
+              << " us p95=" << summary.p95.count() << " us\n";
     return 0;
 }
