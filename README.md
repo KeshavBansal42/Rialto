@@ -14,7 +14,21 @@ One server process on `127.0.0.1:9000` handled a 100-sample warmup followed by t
 | 2 | 1,000 | 27.0 | 45 |
 | 3 | 1,000 | 27.0 | 47 |
 
-To reproduce the run, build and launch the server from the repository root.
+## Release TCP round-trip with the engine worker
+
+Measured at commit `ae9c0da` with the same machine, compiler, Release flags, and single-client localhost workload as the baseline. The server handled a 100-sample warmup followed by three 1,000-sample runs. The book was empty after each run.
+
+| Run | Samples | p50 (µs) | p95 (µs) |
+| --- | ---: | ---: | ---: |
+| 1 | 1,000 | 45.0 | 60 |
+| 2 | 1,000 | 41.0 | 66 |
+| 3 | 1,000 | 41.0 | 61 |
+
+Across the three runs, the median p50 rose from 27.0 to 41.0 µs (+52%) and the median p95 rose from 45 to 61 µs (+36%).
+
+## Reproduce the benchmark
+
+Build and launch the server from the repository root at the revision you want to measure.
 
 ```sh
 cmake -S . -B build/release -DCMAKE_BUILD_TYPE=Release
