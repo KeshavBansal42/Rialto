@@ -1,5 +1,7 @@
 #include <iostream>
+#include <memory>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "rialto/bounded_queue.hpp"
@@ -7,7 +9,7 @@
 namespace {
 
 bool testFullAndEmptyQueue() {
-    rialto::BoundedQueue queue(2);
+    rialto::BoundedQueue<int> queue(2);
     if (!queue.tryPush(10) || !queue.tryPush(20)) {
         std::cerr << "Expected 10 and 20 to fit in the queue.\n";
         return false;
@@ -36,7 +38,7 @@ bool testFullAndEmptyQueue() {
 }
 
 bool testClosedQueueDrainsPendingItems() {
-    rialto::BoundedQueue queue(2);
+    rialto::BoundedQueue<int> queue(2);
     if (!queue.waitPush(10) || !queue.waitPush(20)) {
         std::cerr << "Expected both items to fit before closing the queue.\n";
         return false;
@@ -60,7 +62,7 @@ bool testClosedQueueDrainsPendingItems() {
 
 bool testProducerAndConsumer() {
     constexpr int item_count = 1000;
-    rialto::BoundedQueue queue(2);
+    rialto::BoundedQueue<int> queue(2);
     std::vector<int> received;
     received.reserve(item_count);
 
@@ -101,11 +103,45 @@ bool testProducerAndConsumer() {
     return true;
 }
 
+bool testFailedPushKeepsUniquePointer() {
+    rialto::BoundedQueue<std::unique_ptr<int>> queue(1);
+    auto first = std::make_unique<int>(10);
+    auto second = std::make_unique<int>(20);
+    const auto* second_address = second.get();
+
+    if (!queue.tryPush(std::move(first)) || first) {
+        std::cerr << "Expected the first push to transfer ownership to the queue.\n";
+        return false;
+    }
+    if (queue.tryPush(std::move(second)) || second.get() != second_address) {
+        std::cerr << "Expected a failed push to leave the second pointer with its caller.\n";
+        return false;
+    }
+
+    const auto first_item = queue.tryPop();
+    if (!first_item || !*first_item || **first_item != 10) {
+        std::cerr << "Expected to pop the first value, 10.\n";
+        return false;
+    }
+    if (!queue.tryPush(std::move(second)) || second) {
+        std::cerr << "Expected the retry to transfer ownership of the second pointer.\n";
+        return false;
+    }
+
+    const auto second_item = queue.tryPop();
+    if (!second_item || second_item->get() != second_address || **second_item != 20) {
+        std::cerr << "Expected the original second pointer with value 20.\n";
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 int main() {
     const bool single_thread_passed = testFullAndEmptyQueue();
     const bool closed_queue_passed = testClosedQueueDrainsPendingItems();
     const bool two_threads_passed = testProducerAndConsumer();
-    return single_thread_passed && closed_queue_passed && two_threads_passed ? 0 : 1;
+    const bool ownership_passed = testFailedPushKeepsUniquePointer();
+    return single_thread_passed && closed_queue_passed && two_threads_passed && ownership_passed ? 0 : 1;
 }
