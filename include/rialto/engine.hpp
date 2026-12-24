@@ -14,6 +14,7 @@ namespace rialto {
 enum class OrderRejection : std::uint16_t {
     InvalidOrder = 1,
     StaleOrderId = 2,
+    OrderNotFound = 3,
 };
 
 struct AcceptedLimitOrder {
@@ -29,6 +30,8 @@ struct AcceptedMarketOrder {
 };
 
 using MarketOrderResult = std::variant<AcceptedMarketOrder, OrderRejection>;
+
+using CancelOrderResult = std::variant<Quantity, OrderRejection>;
 
 inline LimitOrderResult processLimitOrder(OrderBook& book, ClientId client_id,
                                           const NewLimitFields& fields) {
@@ -68,6 +71,15 @@ inline MarketOrderResult processMarketOrder(OrderBook& book, ClientId client_id,
     }
 
     return AcceptedMarketOrder{std::move(*trades), order.quantity};
+}
+
+inline CancelOrderResult processCancelOrder(OrderBook& book, const OrderKey& key) {
+    const auto resting = book.restingOrder(key);
+    if (!resting || !book.cancelOrder(key)) {
+        return OrderRejection::OrderNotFound;
+    }
+
+    return resting->quantity;
 }
 
 } // namespace rialto

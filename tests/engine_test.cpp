@@ -72,11 +72,48 @@ bool testMarketBuyPartiallyFillsAndLeavesBookEmpty() {
     return true;
 }
 
+bool testOnlyOwnerCanCancelRestingOrder() {
+    rialto::OrderBook book;
+    const rialto::OrderKey owner_key{1, 1};
+    if (!book.addOrder({owner_key, rialto::Side::Buy, 100, 10})) {
+        std::cerr << "Expected to seed the book with client 1's buy of 10 units at 100.\n";
+        return false;
+    }
+
+    const auto other_client_result = rialto::processCancelOrder(book, {2, owner_key.order_id});
+    const auto* rejection = std::get_if<rialto::OrderRejection>(&other_client_result);
+    if (!rejection || static_cast<std::uint16_t>(*rejection) != 3) {
+        std::cerr << "Expected client 2's cancellation to be rejected with reason 3.\n";
+        return false;
+    }
+
+    const auto resting = book.restingOrder(owner_key);
+    if (!resting || resting->quantity != 10 || resting->price != 100 ||
+        book.restingOrderCount() != 1) {
+        std::cerr << "Expected all 10 units of client 1's order to stay at 100 after rejection.\n";
+        return false;
+    }
+
+    const auto owner_result = rialto::processCancelOrder(book, owner_key);
+    const auto* cancelled_quantity = std::get_if<rialto::Quantity>(&owner_result);
+    if (!cancelled_quantity || *cancelled_quantity != 10) {
+        std::cerr << "Expected client 1's cancellation to return 10 units.\n";
+        return false;
+    }
+
+    if (!book.empty() || book.restingOrderCount() != 0) {
+        std::cerr << "Expected the book to be empty after client 1 cancels.\n";
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 int main() {
     const bool resting_passed = testLimitBuyRestsOnEmptyBook();
     const bool rejection_passed = testZeroQuantityBuyIsRejected();
     const bool market_passed = testMarketBuyPartiallyFillsAndLeavesBookEmpty();
-    return resting_passed && rejection_passed && market_passed ? 0 : 1;
+    const bool cancellation_passed = testOnlyOwnerCanCancelRestingOrder();
+    return resting_passed && rejection_passed && market_passed && cancellation_passed ? 0 : 1;
 }
