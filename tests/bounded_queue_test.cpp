@@ -2,9 +2,11 @@
 #include <memory>
 #include <thread>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "rialto/bounded_queue.hpp"
+#include "rialto/types.hpp"
 
 namespace {
 
@@ -136,6 +138,39 @@ bool testFailedPushKeepsUniquePointer() {
     return true;
 }
 
+bool testEngineCommandSurvivesQueue() {
+    rialto::BoundedQueue<rialto::EngineCommand> queue(1);
+    const rialto::EngineCommand submitted{
+        .client_id = 3,
+        .command_sequence = 7,
+        .payload = rialto::NewLimitFields{
+            .order_id = 42,
+            .wire_side = 0,
+            .price_ticks = 100,
+            .quantity = 10,
+        },
+    };
+
+    if (!queue.tryPush(submitted)) {
+        std::cerr << "Expected the limit buy command to fit in an empty queue.\n";
+        return false;
+    }
+
+    const auto received = queue.tryPop();
+    if (!received || received->client_id != 3 || received->command_sequence != 7) {
+        std::cerr << "Expected to pop a command with client ID 3 and command sequence 7.\n";
+        return false;
+    }
+
+    const auto* order = std::get_if<rialto::NewLimitFields>(&received->payload);
+    if (!order || order->order_id != 42 || order->wire_side != 0 ||
+        order->price_ticks != 100 || order->quantity != 10) {
+        std::cerr << "Expected order 42 to still be a limit buy of 10 units at 100.\n";
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 int main() {
@@ -143,5 +178,8 @@ int main() {
     const bool closed_queue_passed = testClosedQueueDrainsPendingItems();
     const bool two_threads_passed = testProducerAndConsumer();
     const bool ownership_passed = testFailedPushKeepsUniquePointer();
-    return single_thread_passed && closed_queue_passed && two_threads_passed && ownership_passed ? 0 : 1;
+    const bool command_passed = testEngineCommandSurvivesQueue();
+    const bool passed = single_thread_passed && closed_queue_passed && two_threads_passed &&
+                        ownership_passed && command_passed;
+    return passed ? 0 : 1;
 }

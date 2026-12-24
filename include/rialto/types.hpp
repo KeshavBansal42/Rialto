@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <cstddef>
 #include <functional>
+#include <variant>
 
 namespace rialto
 {
@@ -57,6 +58,18 @@ namespace rialto
         OrderId order_id;
         std::uint8_t wire_side;
         Quantity quantity;
+    };
+
+    struct CancelFields {
+        OrderId order_id;
+    };
+
+    using CommandPayload = std::variant<NewLimitFields, NewMarketFields, CancelFields>;
+
+    struct EngineCommand {
+        ClientId client_id;
+        std::uint64_t command_sequence;
+        CommandPayload payload;
     };
 
     struct Trade {

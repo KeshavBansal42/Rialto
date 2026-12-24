@@ -6,7 +6,6 @@
 #include <cstdint>
 #include <optional>
 #include <span>
-#include <variant>
 
 #include "rialto/types.hpp"
 
@@ -20,12 +19,9 @@ struct FrameHeader {
 
 using ::rialto::NewLimitFields;
 using ::rialto::NewMarketFields;
+using ::rialto::CancelFields;
 
-struct CancelFields {
-    std::uint64_t order_id;
-};
-
-using Request = std::variant<NewLimitFields, NewMarketFields, CancelFields>;
+using Request = ::rialto::CommandPayload;
 
 struct AcceptedFields {
     std::uint64_t command_sequence;
