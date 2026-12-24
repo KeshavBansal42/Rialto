@@ -1,6 +1,6 @@
-#include <array>
 #include <iostream>
 #include <thread>
+#include <vector>
 
 #include "rialto/bounded_queue.hpp"
 
@@ -35,25 +35,57 @@ bool testFullAndEmptyQueue() {
     return true;
 }
 
+bool testClosedQueueDrainsPendingItems() {
+    rialto::BoundedQueue queue(2);
+    if (!queue.waitPush(10) || !queue.waitPush(20)) {
+        std::cerr << "Expected both items to fit before closing the queue.\n";
+        return false;
+    }
+
+    queue.close();
+    if (queue.waitPop() != 10) {
+        std::cerr << "Expected 10 to come out first after closing the queue.\n";
+        return false;
+    }
+    if (queue.tryPush(30) || queue.waitPush(30)) {
+        std::cerr << "Expected a closed queue to reject new items even with a free slot.\n";
+        return false;
+    }
+    if (queue.waitPop() != 20 || queue.waitPop()) {
+        std::cerr << "Expected 20 followed by std::nullopt after closing the queue.\n";
+        return false;
+    }
+    return true;
+}
+
 bool testProducerAndConsumer() {
     constexpr int item_count = 1000;
     rialto::BoundedQueue queue(2);
-    std::array<int, item_count> received{};
+    std::vector<int> received;
+    received.reserve(item_count);
 
     std::thread producer([&queue] {
         for (int value = 1; value <= item_count; ++value) {
-            queue.waitPush(value);
+            if (!queue.waitPush(value)) {
+                break;
+            }
         }
+        queue.close();
     });
     std::thread consumer([&queue, &received] {
-        for (int& value : received) {
-            value = queue.waitPop();
+        while (const auto item = queue.waitPop()) {
+            received.push_back(*item);
         }
     });
 
     producer.join();
     consumer.join();
 
+    if (received.size() != item_count) {
+        std::cerr << "Expected " << item_count << " items before std::nullopt, got "
+                  << received.size() << ".\n";
+        return false;
+    }
     int expected = 1;
     for (const int value : received) {
         if (value != expected) {
@@ -73,6 +105,7 @@ bool testProducerAndConsumer() {
 
 int main() {
     const bool single_thread_passed = testFullAndEmptyQueue();
+    const bool closed_queue_passed = testClosedQueueDrainsPendingItems();
     const bool two_threads_passed = testProducerAndConsumer();
-    return single_thread_passed && two_threads_passed ? 0 : 1;
+    return single_thread_passed && closed_queue_passed && two_threads_passed ? 0 : 1;
 }

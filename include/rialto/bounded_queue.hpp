@@ -15,7 +15,7 @@ public:
     bool tryPush(int value) {
         {
             const std::lock_guard lock(mutex_);
-            if (items_.size() == capacity_) {
+            if (closed_ || items_.size() == capacity_) {
                 return false;
             }
 
@@ -26,14 +26,19 @@ public:
         return true;
     }
 
-    void waitPush(int value) {
+    bool waitPush(int value) {
         {
             std::unique_lock lock(mutex_);
-            not_full_.wait(lock, [this] { return items_.size() < capacity_; });
+            not_full_.wait(lock, [this] { return closed_ || items_.size() < capacity_; });
+            if (closed_) {
+                return false;
+            }
+
             items_.push(value);
         }
 
         not_empty_.notify_one();
+        return true;
     }
 
     std::optional<int> tryPop() {
@@ -48,13 +53,27 @@ public:
         return oldest;
     }
 
-    int waitPop() {
+    std::optional<int> waitPop() {
         std::unique_lock lock(mutex_);
-        not_empty_.wait(lock, [this] { return !items_.empty(); });
+        not_empty_.wait(lock, [this] { return closed_ || !items_.empty(); });
+        if (items_.empty()) {
+            return std::nullopt;
+        }
+
         const int oldest = popFront();
         lock.unlock();
         not_full_.notify_one();
         return oldest;
+    }
+
+    void close() {
+        {
+            const std::lock_guard lock(mutex_);
+            closed_ = true;
+        }
+
+        not_empty_.notify_all();
+        not_full_.notify_all();
     }
 
 private:
@@ -70,6 +89,7 @@ private:
     std::condition_variable not_empty_;
     std::condition_variable not_full_;
     std::queue<int> items_;
+    bool closed_ = false;
 };
 
 } // namespace rialto
