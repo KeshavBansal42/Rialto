@@ -8,6 +8,8 @@
 #include <span>
 #include <variant>
 
+#include "rialto/types.hpp"
+
 namespace rialto::net {
 
 struct FrameHeader {
@@ -16,12 +18,7 @@ struct FrameHeader {
     std::uint8_t type;
 };
 
-struct NewLimitFields {
-    std::uint64_t order_id;
-    std::uint8_t wire_side;
-    std::uint64_t price_ticks;
-    std::uint32_t quantity;
-};
+using ::rialto::NewLimitFields;
 
 struct NewMarketFields {
     std::uint64_t order_id;

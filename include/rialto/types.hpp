@@ -40,6 +40,13 @@ namespace rialto
         Quantity quantity;
     };
 
+    struct NewLimitFields {
+        OrderId order_id;
+        std::uint8_t wire_side;
+        std::uint64_t price_ticks;
+        Quantity quantity;
+    };
+
     struct MarketOrder {
         OrderKey key;
         Side side;

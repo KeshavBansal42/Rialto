@@ -19,6 +19,7 @@
 #include <sys/socket.h>
 
 #include "rialto/book.hpp"
+#include "rialto/engine.hpp"
 #include "rialto/net/codec.hpp"
 #include "rialto/net/framing.hpp"
 #include "rialto/types.hpp"
@@ -26,8 +27,8 @@
 namespace {
 
 constexpr rialto::ClientId listener_id = 0;
-constexpr std::uint16_t invalid_order_reason = 1;
-constexpr std::uint16_t stale_order_id_reason = 2;
+constexpr auto invalid_order_reason = static_cast<std::uint16_t>(rialto::OrderRejection::InvalidOrder);
+constexpr auto stale_order_id_reason = static_cast<std::uint16_t>(rialto::OrderRejection::StaleOrderId);
 constexpr std::uint16_t order_not_found_reason = 3;
 constexpr std::uint16_t market_remainder_reason = 5;
 constexpr std::uint16_t user_cancel_reason = 6;
@@ -207,27 +208,16 @@ void submitLimitOrder(Clients& clients, rialto::OrderBook& book, rialto::ClientI
                       const rialto::net::NewLimitFields& fields, std::uint64_t command_sequence,
                       std::uint64_t& event_sequence) {
     const rialto::OrderKey key{client_id, fields.order_id};
-    if (fields.wire_side > 1 || fields.price_ticks == 0 ||
-        !std::in_range<rialto::Price>(fields.price_ticks) || fields.quantity == 0) {
-        rejectOrder(clients, book, key, command_sequence, ++event_sequence, invalid_order_reason);
+    const auto result = rialto::processLimitOrder(book, client_id, fields);
+    if (const auto* rejection = std::get_if<rialto::OrderRejection>(&result)) {
+        rejectOrder(clients, book, key, command_sequence, ++event_sequence,
+                    static_cast<std::uint16_t>(*rejection));
         return;
     }
 
-    rialto::LimitOrder order{
-        .key = key,
-        .side = fields.wire_side == 0 ? rialto::Side::Buy : rialto::Side::Sell,
-        .price = static_cast<rialto::Price>(fields.price_ticks),
-        .quantity = fields.quantity,
-    };
-    const auto trades = book.matchLimitOrder(order);
-    if (!trades) {
-        rejectOrder(clients, book, key, command_sequence, ++event_sequence, stale_order_id_reason);
-        return;
-    }
-
+    const auto& [trades, resting] = std::get<rialto::AcceptedLimitOrder>(result);
     std::cout << "ACCEPTED client_id=" << key.client_id << " order_id=" << key.order_id
-              << " trades=" << trades->size() << '\n';
-    const auto resting = book.restingOrder(key);
+              << " trades=" << trades.size() << '\n';
     if (resting) {
         std::cout << "RESTED client_id=" << resting->key.client_id << " order_id=" << resting->key.order_id
                   << " price_ticks=" << resting->price << " quantity=" << resting->quantity << '\n';
@@ -236,7 +226,7 @@ void submitLimitOrder(Clients& clients, rialto::OrderBook& book, rialto::ClientI
         std::cout << "Best bid: " << *best_bid << '\n';
     }
 
-    sendAcceptedAndFills(clients, key, *trades, command_sequence, event_sequence);
+    sendAcceptedAndFills(clients, key, trades, command_sequence, event_sequence);
     if (resting) {
         const auto rested = rialto::net::encodeRested(command_sequence, ++event_sequence,
                                                      resting->key.order_id, resting->quantity);

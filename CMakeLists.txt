@@ -51,4 +51,10 @@ if(BUILD_TESTING)
     target_include_directories(framing_test PRIVATE include)
 
     add_test(NAME framing_test COMMAND framing_test)
+
+    add_executable(engine_test tests/engine_test.cpp)
+    target_compile_features(engine_test PRIVATE cxx_std_20)
+    target_include_directories(engine_test PRIVATE include)
+
+    add_test(NAME engine_test COMMAND engine_test)
 endif()
