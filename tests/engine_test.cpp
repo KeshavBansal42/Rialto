@@ -108,6 +108,34 @@ bool testOnlyOwnerCanCancelRestingOrder() {
     return true;
 }
 
+bool testEngineRestsAndCancelsOrder() {
+    rialto::Engine engine;
+    const rialto::OrderKey key{1, 1};
+    const auto placed = engine.processLimitOrder(key.client_id, {key.order_id, 0, 100, 10});
+    const auto* accepted = std::get_if<rialto::AcceptedLimitOrder>(&placed);
+    if (!accepted || !accepted->trades.empty() || !accepted->resting ||
+        accepted->resting->key != key || accepted->resting->side != rialto::Side::Buy ||
+        accepted->resting->price != 100 || accepted->resting->quantity != 10) {
+        std::cerr << "Expected the engine to rest a buy of 10 units at 100.\n";
+        return false;
+    }
+
+    const auto cancelled = engine.processCancelOrder(key);
+    const auto* quantity = std::get_if<rialto::Quantity>(&cancelled);
+    if (!quantity || *quantity != 10) {
+        std::cerr << "Expected the engine to cancel all 10 resting units.\n";
+        return false;
+    }
+
+    const auto cancelled_again = engine.processCancelOrder(key);
+    const auto* rejection = std::get_if<rialto::OrderRejection>(&cancelled_again);
+    if (!rejection || static_cast<std::uint16_t>(*rejection) != 3) {
+        std::cerr << "Expected a second cancellation to be rejected with reason 3.\n";
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 int main() {
@@ -115,5 +143,6 @@ int main() {
     const bool rejection_passed = testZeroQuantityBuyIsRejected();
     const bool market_passed = testMarketBuyPartiallyFillsAndLeavesBookEmpty();
     const bool cancellation_passed = testOnlyOwnerCanCancelRestingOrder();
-    return resting_passed && rejection_passed && market_passed && cancellation_passed ? 0 : 1;
+    const bool engine_passed = testEngineRestsAndCancelsOrder();
+    return resting_passed && rejection_passed && market_passed && cancellation_passed && engine_passed ? 0 : 1;
 }

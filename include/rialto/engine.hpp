@@ -82,4 +82,22 @@ inline CancelOrderResult processCancelOrder(OrderBook& book, const OrderKey& key
     return resting->quantity;
 }
 
+class Engine {
+public:
+    LimitOrderResult processLimitOrder(ClientId client_id, const NewLimitFields& fields) {
+        return rialto::processLimitOrder(book_, client_id, fields);
+    }
+
+    MarketOrderResult processMarketOrder(ClientId client_id, const NewMarketFields& fields) {
+        return rialto::processMarketOrder(book_, client_id, fields);
+    }
+
+    CancelOrderResult processCancelOrder(const OrderKey& key) {
+        return rialto::processCancelOrder(book_, key);
+    }
+
+private:
+    OrderBook book_;
+};
+
 } // namespace rialto
