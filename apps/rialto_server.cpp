@@ -27,8 +27,6 @@
 namespace {
 
 constexpr rialto::ClientId listener_id = 0;
-constexpr auto invalid_order_reason = static_cast<std::uint16_t>(rialto::OrderRejection::InvalidOrder);
-constexpr auto stale_order_id_reason = static_cast<std::uint16_t>(rialto::OrderRejection::StaleOrderId);
 constexpr std::uint16_t order_not_found_reason = 3;
 constexpr std::uint16_t market_remainder_reason = 5;
 constexpr std::uint16_t user_cancel_reason = 6;
@@ -238,27 +236,19 @@ void submitMarketOrder(Clients& clients, rialto::OrderBook& book, rialto::Client
                        const rialto::net::NewMarketFields& fields, std::uint64_t command_sequence,
                        std::uint64_t& event_sequence) {
     const rialto::OrderKey key{client_id, fields.order_id};
-    if (fields.wire_side > 1 || fields.quantity == 0) {
-        rejectOrder(clients, book, key, command_sequence, ++event_sequence, invalid_order_reason);
+    const auto result = rialto::processMarketOrder(book, client_id, fields);
+    if (const auto* rejection = std::get_if<rialto::OrderRejection>(&result)) {
+        rejectOrder(clients, book, key, command_sequence, ++event_sequence,
+                    static_cast<std::uint16_t>(*rejection));
         return;
     }
 
-    rialto::MarketOrder order{
-        .key = key,
-        .side = fields.wire_side == 0 ? rialto::Side::Buy : rialto::Side::Sell,
-        .quantity = fields.quantity,
-    };
-    const auto trades = book.matchMarketOrder(order);
-    if (!trades) {
-        rejectOrder(clients, book, key, command_sequence, ++event_sequence, stale_order_id_reason);
-        return;
-    }
-
+    const auto& [trades, unfilled] = std::get<rialto::AcceptedMarketOrder>(result);
     std::cout << "ACCEPTED client_id=" << key.client_id << " order_id=" << key.order_id
-              << " trades=" << trades->size() << '\n';
-    sendAcceptedAndFills(clients, key, *trades, command_sequence, event_sequence);
-    if (order.quantity > 0) {
-        sendCancelled(clients, key, order.quantity, market_remainder_reason, command_sequence, event_sequence);
+              << " trades=" << trades.size() << '\n';
+    sendAcceptedAndFills(clients, key, trades, command_sequence, event_sequence);
+    if (unfilled > 0) {
+        sendCancelled(clients, key, unfilled, market_remainder_reason, command_sequence, event_sequence);
     }
 }
 

@@ -42,10 +42,41 @@ bool testZeroQuantityBuyIsRejected() {
     return true;
 }
 
+bool testMarketBuyPartiallyFillsAndLeavesBookEmpty() {
+    rialto::OrderBook book;
+    const rialto::OrderKey seller{1, 1};
+    const rialto::OrderKey buyer{2, 1};
+    if (!book.addOrder({seller, rialto::Side::Sell, 100, 3})) {
+        std::cerr << "Expected to seed the book with a sell of 3 units at 100.\n";
+        return false;
+    }
+
+    const auto result = rialto::processMarketOrder(book, buyer.client_id, {buyer.order_id, 0, 5});
+    const auto* accepted = std::get_if<rialto::AcceptedMarketOrder>(&result);
+    if (!accepted || accepted->trades.size() != 1 || accepted->unfilled != 2) {
+        std::cerr << "Expected one trade and 2 unfilled units from the market buy.\n";
+        return false;
+    }
+
+    const auto& trade = accepted->trades.front();
+    if (trade.buy_key != buyer || trade.sell_key != seller || trade.quantity != 3 ||
+        trade.price != 100 || trade.buy_remaining != 2 || trade.sell_remaining != 0) {
+        std::cerr << "Expected a trade of 3 units at 100 with 2 left for the buyer and 0 for the seller.\n";
+        return false;
+    }
+
+    if (!book.empty() || book.restingOrderCount() != 0) {
+        std::cerr << "Expected the book to be empty after the partial market fill.\n";
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 int main() {
     const bool resting_passed = testLimitBuyRestsOnEmptyBook();
     const bool rejection_passed = testZeroQuantityBuyIsRejected();
-    return resting_passed && rejection_passed ? 0 : 1;
+    const bool market_passed = testMarketBuyPartiallyFillsAndLeavesBookEmpty();
+    return resting_passed && rejection_passed && market_passed ? 0 : 1;
 }

@@ -23,6 +23,13 @@ struct AcceptedLimitOrder {
 
 using LimitOrderResult = std::variant<AcceptedLimitOrder, OrderRejection>;
 
+struct AcceptedMarketOrder {
+    std::vector<Trade> trades;
+    Quantity unfilled;
+};
+
+using MarketOrderResult = std::variant<AcceptedMarketOrder, OrderRejection>;
+
 inline LimitOrderResult processLimitOrder(OrderBook& book, ClientId client_id,
                                           const NewLimitFields& fields) {
     if (fields.wire_side > 1 || fields.price_ticks == 0 ||
@@ -42,6 +49,25 @@ inline LimitOrderResult processLimitOrder(OrderBook& book, ClientId client_id,
     }
 
     return AcceptedLimitOrder{std::move(*trades), book.restingOrder(order.key)};
+}
+
+inline MarketOrderResult processMarketOrder(OrderBook& book, ClientId client_id,
+                                            const NewMarketFields& fields) {
+    if (fields.wire_side > 1 || fields.quantity == 0) {
+        return OrderRejection::InvalidOrder;
+    }
+
+    MarketOrder order{
+        .key = {client_id, fields.order_id},
+        .side = fields.wire_side == 0 ? Side::Buy : Side::Sell,
+        .quantity = fields.quantity,
+    };
+    auto trades = book.matchMarketOrder(order);
+    if (!trades) {
+        return OrderRejection::StaleOrderId;
+    }
+
+    return AcceptedMarketOrder{std::move(*trades), order.quantity};
 }
 
 } // namespace rialto

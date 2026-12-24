@@ -19,12 +19,7 @@ struct FrameHeader {
 };
 
 using ::rialto::NewLimitFields;
-
-struct NewMarketFields {
-    std::uint64_t order_id;
-    std::uint8_t wire_side;
-    std::uint32_t quantity;
-};
+using ::rialto::NewMarketFields;
 
 struct CancelFields {
     std::uint64_t order_id;

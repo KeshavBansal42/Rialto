@@ -53,6 +53,12 @@ namespace rialto
         Quantity quantity;
     };
 
+    struct NewMarketFields {
+        OrderId order_id;
+        std::uint8_t wire_side;
+        Quantity quantity;
+    };
+
     struct Trade {
         OrderKey buy_key;
         OrderKey sell_key;
