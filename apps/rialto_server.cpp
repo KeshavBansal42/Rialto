@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <chrono>
+#include <csignal>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -10,6 +12,7 @@
 #include <deque>
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <span>
 #include <thread>
 #include <unordered_map>
@@ -18,9 +21,12 @@
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <pthread.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
+#include <sys/signalfd.h>
 #include <sys/socket.h>
+#include <unistd.h>
 
 #include "rialto/engine_worker.hpp"
 #include "rialto/net/codec.hpp"
@@ -32,6 +38,8 @@ namespace {
 
 constexpr rialto::ClientId listener_id = 0;
 constexpr auto reply_event_id = std::numeric_limits<std::uint64_t>::max();
+constexpr auto shutdown_event_id = reply_event_id - 1;
+constexpr auto shutdown_flush_timeout = std::chrono::seconds{2};
 constexpr std::uint16_t market_remainder_reason = 5;
 constexpr std::uint16_t user_cancel_reason = 6;
 constexpr std::size_t reply_limit = 64 * 1024;
@@ -89,12 +97,25 @@ struct Clients {
     std::unordered_map<rialto::ClientId, ClientConnection> by_id;
     std::deque<rialto::ClientId> paused_readers;
     std::size_t resting_order_count = 0;
+    std::uint64_t completed_command_sequence = 0;
+    bool shutting_down = false;
 };
+
+bool watchReadable(int epoll_fd, int fd, std::uint64_t event_id) {
+    epoll_event event{};
+    event.events = EPOLLIN;
+    event.data.u64 = event_id;
+    if (::epoll_ctl(epoll_fd, EPOLL_CTL_ADD, fd, &event) == -1) {
+        std::perror("epoll_ctl");
+        return false;
+    }
+    return true;
+}
 
 bool watchClient(const Clients& clients, int operation, rialto::ClientId client_id,
                  const ClientConnection& connection) {
     epoll_event event{};
-    if (!connection.read_closed && !connection.read_paused) {
+    if (!clients.shutting_down && !connection.read_closed && !connection.read_paused) {
         event.events = EPOLLIN | EPOLLRDHUP;
     }
     if (!connection.replies.bytes().empty()) {
@@ -115,7 +136,8 @@ void refreshClientWatch(Clients& clients, rialto::ClientId client_id) {
     }
 
     const auto& connection = client->second;
-    if (connection.read_closed && connection.commands_in_flight == 0 && connection.replies.bytes().empty()) {
+    if (!clients.shutting_down && connection.read_closed && connection.commands_in_flight == 0 &&
+        connection.replies.bytes().empty()) {
         std::cout << "Resting orders at disconnect: " << clients.resting_order_count << std::endl;
         clients.by_id.erase(client);
     } else if (!watchClient(clients, EPOLL_CTL_MOD, client_id, connection)) {
@@ -396,6 +418,7 @@ void drainEngineReplies(Clients& clients, rialto::BoundedQueue<rialto::EngineRep
                         std::uint64_t& event_sequence) {
     while (const auto reply = replies.tryPop()) {
         clients.resting_order_count = reply->resting_order_count;
+        clients.completed_command_sequence = reply->command_sequence;
         sendEngineReply(clients, *reply, event_sequence);
 
         const auto client_id = reply->key.client_id;
@@ -410,21 +433,79 @@ void drainEngineReplies(Clients& clients, rialto::BoundedQueue<rialto::EngineRep
     }
 }
 
-int runGateway(int listener, int epoll_fd, int reply_event_fd,
+void stopClientReads(Clients& clients) {
+    clients.shutting_down = true;
+    clients.paused_readers.clear();
+    for (auto client = clients.by_id.begin(); client != clients.by_id.end();) {
+        if (watchClient(clients, EPOLL_CTL_MOD, client->first, client->second)) {
+            ++client;
+        } else {
+            client = clients.by_id.erase(client);
+        }
+    }
+}
+
+int runGateway(rialto::SocketFd listener, int epoll_fd, int reply_event_fd, int shutdown_fd,
                rialto::BoundedQueue<rialto::EngineCommand>& commands,
                rialto::BoundedQueue<rialto::EngineReply>& replies) {
-    Clients clients{epoll_fd, {}, {}, 0};
+    Clients clients{epoll_fd, {}, {}};
     rialto::ClientId next_client_id = 1;
     std::uint64_t command_sequence = 0;
     std::uint64_t event_sequence = 0;
+    std::optional<std::chrono::steady_clock::time_point> flush_deadline;
     while (true) {
+        int timeout_ms = -1;
+        if (clients.shutting_down && clients.completed_command_sequence == command_sequence) {
+            const bool pending_writes = std::ranges::any_of(clients.by_id, [](const auto& client) {
+                return !client.second.replies.bytes().empty();
+            });
+            if (!pending_writes) {
+                return 0;
+            }
+
+            const auto now = std::chrono::steady_clock::now();
+            if (!flush_deadline) {
+                flush_deadline = now + shutdown_flush_timeout;
+            }
+            if (now >= *flush_deadline) {
+                std::cerr << "Timed out flushing client replies during shutdown.\n";
+                return 1;
+            }
+            const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(*flush_deadline - now);
+            timeout_ms = static_cast<int>(remaining.count());
+        }
+
         epoll_event ready_event{};
-        if (::epoll_wait(epoll_fd, &ready_event, 1, -1) == -1) {
+        const int ready_count = ::epoll_wait(epoll_fd, &ready_event, 1, timeout_ms);
+        if (ready_count == -1) {
             if (errno == EINTR) {
                 continue;
             }
             std::perror("epoll_wait");
             return 1;
+        }
+        if (ready_count == 0) {
+            continue;
+        }
+        if (ready_event.data.u64 == shutdown_event_id) {
+            signalfd_siginfo signal_info{};
+            ssize_t received;
+            do {
+                received = ::read(shutdown_fd, &signal_info, sizeof(signal_info));
+            } while (received == -1 && errno == EINTR);
+            if (received == -1 && errno == EAGAIN) {
+                continue;
+            }
+            if (received != static_cast<ssize_t>(sizeof(signal_info))) {
+                std::cerr << "Could not read a shutdown signal from signalfd.\n";
+                return 1;
+            }
+            if (!clients.shutting_down) {
+                listener = rialto::SocketFd(-1);
+                commands.close();
+                stopClientReads(clients);
+            }
+            continue;
         }
         if (ready_event.data.u64 == reply_event_id) {
             if (!rialto::net::readEventFd(reply_event_fd) && errno != EAGAIN) {
@@ -432,7 +513,9 @@ int runGateway(int listener, int epoll_fd, int reply_event_fd,
                 return 1;
             }
             drainEngineReplies(clients, replies, event_sequence);
-            resumePausedReaders(clients, commands, command_sequence);
+            if (!clients.shutting_down) {
+                resumePausedReaders(clients, commands, command_sequence);
+            }
             continue;
         }
         if (ready_event.data.u64 != listener_id) {
@@ -441,7 +524,7 @@ int runGateway(int listener, int epoll_fd, int reply_event_fd,
                 clients.by_id.erase(client_id);
                 continue;
             }
-            if ((ready_event.events & (EPOLLIN | EPOLLRDHUP)) != 0) {
+            if (!clients.shutting_down && (ready_event.events & (EPOLLIN | EPOLLRDHUP)) != 0) {
                 receiveRequests(clients, commands, client_id, command_sequence);
             }
             if ((ready_event.events & EPOLLOUT) != 0) {
@@ -456,7 +539,7 @@ int runGateway(int listener, int epoll_fd, int reply_event_fd,
 
         int accepted_fd;
         do {
-            accepted_fd = ::accept(listener, nullptr, nullptr);
+            accepted_fd = ::accept(listener.get(), nullptr, nullptr);
         } while (accepted_fd == -1 && errno == EINTR);
 
         if (accepted_fd == -1) {
@@ -482,7 +565,24 @@ int runGateway(int listener, int epoll_fd, int reply_event_fd,
 } // namespace
 
 int main() {
-    const rialto::SocketFd listener(::socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0));
+    sigset_t shutdown_signals;
+    if (::sigemptyset(&shutdown_signals) == -1 || ::sigaddset(&shutdown_signals, SIGINT) == -1) {
+        std::perror("sigset");
+        return 1;
+    }
+    // The worker inherits this mask, so SIGINT is handled by the gateway's signalfd.
+    const int mask_error = ::pthread_sigmask(SIG_BLOCK, &shutdown_signals, nullptr);
+    if (mask_error != 0) {
+        std::cerr << "pthread_sigmask: " << std::strerror(mask_error) << '\n';
+        return 1;
+    }
+    const rialto::SocketFd shutdown_event(::signalfd(-1, &shutdown_signals, SFD_NONBLOCK | SFD_CLOEXEC));
+    if (shutdown_event.get() == -1) {
+        std::perror("signalfd");
+        return 1;
+    }
+
+    rialto::SocketFd listener(::socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0));
     if (listener.get() == -1) {
         std::perror("socket");
         return 1;
@@ -518,24 +618,14 @@ int main() {
         return 1;
     }
 
-    epoll_event listener_event{};
-    listener_event.events = EPOLLIN;
-    listener_event.data.u64 = listener_id;
-    if (::epoll_ctl(epoll_fd.get(), EPOLL_CTL_ADD, listener.get(), &listener_event) == -1) {
-        std::perror("epoll_ctl");
-        return 1;
-    }
-
     const rialto::SocketFd reply_event(::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC));
     if (reply_event.get() == -1) {
         std::perror("eventfd");
         return 1;
     }
-    epoll_event reply_watch{};
-    reply_watch.events = EPOLLIN;
-    reply_watch.data.u64 = reply_event_id;
-    if (::epoll_ctl(epoll_fd.get(), EPOLL_CTL_ADD, reply_event.get(), &reply_watch) == -1) {
-        std::perror("epoll_ctl");
+    if (!watchReadable(epoll_fd.get(), listener.get(), listener_id) ||
+        !watchReadable(epoll_fd.get(), reply_event.get(), reply_event_id) ||
+        !watchReadable(epoll_fd.get(), shutdown_event.get(), shutdown_event_id)) {
         return 1;
     }
 
@@ -552,7 +642,8 @@ int main() {
     });
 
     std::cout << "Listening on 127.0.0.1:" << port << std::endl;
-    const int status = runGateway(listener.get(), epoll_fd.get(), reply_event.get(), commands, replies);
+    const int status = runGateway(std::move(listener), epoll_fd.get(), reply_event.get(), shutdown_event.get(),
+                                  commands, replies);
     commands.close();
     // Keep making room for replies until the worker has drained accepted commands.
     while (replies.waitPop()) {
