@@ -42,9 +42,7 @@ bool testProducerAndConsumer() {
 
     std::thread producer([&queue] {
         for (int value = 1; value <= item_count; ++value) {
-            while (!queue.tryPush(value)) {
-                std::this_thread::yield();
-            }
+            queue.waitPush(value);
         }
     });
     std::thread consumer([&queue, &received] {

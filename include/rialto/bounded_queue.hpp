@@ -26,19 +26,35 @@ public:
         return true;
     }
 
+    void waitPush(int value) {
+        {
+            std::unique_lock lock(mutex_);
+            not_full_.wait(lock, [this] { return items_.size() < capacity_; });
+            items_.push(value);
+        }
+
+        not_empty_.notify_one();
+    }
+
     std::optional<int> tryPop() {
-        const std::lock_guard lock(mutex_);
+        std::unique_lock lock(mutex_);
         if (items_.empty()) {
             return std::nullopt;
         }
 
-        return popFront();
+        const int oldest = popFront();
+        lock.unlock();
+        not_full_.notify_one();
+        return oldest;
     }
 
     int waitPop() {
         std::unique_lock lock(mutex_);
         not_empty_.wait(lock, [this] { return !items_.empty(); });
-        return popFront();
+        const int oldest = popFront();
+        lock.unlock();
+        not_full_.notify_one();
+        return oldest;
     }
 
 private:
@@ -52,6 +68,7 @@ private:
     std::size_t capacity_;
     std::mutex mutex_;
     std::condition_variable not_empty_;
+    std::condition_variable not_full_;
     std::queue<int> items_;
 };
 
