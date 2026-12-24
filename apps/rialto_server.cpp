@@ -18,7 +18,6 @@
 #include <sys/epoll.h>
 #include <sys/socket.h>
 
-#include "rialto/book.hpp"
 #include "rialto/engine.hpp"
 #include "rialto/net/codec.hpp"
 #include "rialto/net/framing.hpp"
@@ -157,11 +156,11 @@ const char* sideName(std::uint8_t wire_side) {
     }
 }
 
-void rejectOrder(Clients& clients, const rialto::OrderBook& book, const rialto::OrderKey& key,
+void rejectOrder(Clients& clients, const rialto::Engine& engine, const rialto::OrderKey& key,
                  std::uint64_t command_sequence, std::uint64_t event_sequence, std::uint16_t reason) {
     std::cout << "REJECTED client_id=" << key.client_id << " order_id=" << key.order_id
               << " reason=" << reason << '\n';
-    std::cout << "Order book empty: " << (book.empty() ? "yes" : "no") << '\n';
+    std::cout << "Order book empty: " << (engine.empty() ? "yes" : "no") << '\n';
 
     const auto rejected = rialto::net::encodeRejected(command_sequence, event_sequence, key.order_id, reason);
     sendToClient(clients, key.client_id, rejected);
@@ -201,13 +200,13 @@ void sendAcceptedAndFills(Clients& clients, const rialto::OrderKey& key, std::sp
     }
 }
 
-void submitLimitOrder(Clients& clients, rialto::OrderBook& book, rialto::ClientId client_id,
+void submitLimitOrder(Clients& clients, rialto::Engine& engine, rialto::ClientId client_id,
                       const rialto::net::NewLimitFields& fields, std::uint64_t command_sequence,
                       std::uint64_t& event_sequence) {
     const rialto::OrderKey key{client_id, fields.order_id};
-    const auto result = rialto::processLimitOrder(book, client_id, fields);
+    const auto result = engine.processLimitOrder(client_id, fields);
     if (const auto* rejection = std::get_if<rialto::OrderRejection>(&result)) {
-        rejectOrder(clients, book, key, command_sequence, ++event_sequence,
+        rejectOrder(clients, engine, key, command_sequence, ++event_sequence,
                     static_cast<std::uint16_t>(*rejection));
         return;
     }
@@ -219,7 +218,7 @@ void submitLimitOrder(Clients& clients, rialto::OrderBook& book, rialto::ClientI
         std::cout << "RESTED client_id=" << resting->key.client_id << " order_id=" << resting->key.order_id
                   << " price_ticks=" << resting->price << " quantity=" << resting->quantity << '\n';
     }
-    if (const auto best_bid = book.bestBid()) {
+    if (const auto best_bid = engine.bestBid()) {
         std::cout << "Best bid: " << *best_bid << '\n';
     }
 
@@ -231,13 +230,13 @@ void submitLimitOrder(Clients& clients, rialto::OrderBook& book, rialto::ClientI
     }
 }
 
-void submitMarketOrder(Clients& clients, rialto::OrderBook& book, rialto::ClientId client_id,
+void submitMarketOrder(Clients& clients, rialto::Engine& engine, rialto::ClientId client_id,
                        const rialto::net::NewMarketFields& fields, std::uint64_t command_sequence,
                        std::uint64_t& event_sequence) {
     const rialto::OrderKey key{client_id, fields.order_id};
-    const auto result = rialto::processMarketOrder(book, client_id, fields);
+    const auto result = engine.processMarketOrder(client_id, fields);
     if (const auto* rejection = std::get_if<rialto::OrderRejection>(&result)) {
-        rejectOrder(clients, book, key, command_sequence, ++event_sequence,
+        rejectOrder(clients, engine, key, command_sequence, ++event_sequence,
                     static_cast<std::uint16_t>(*rejection));
         return;
     }
@@ -251,11 +250,11 @@ void submitMarketOrder(Clients& clients, rialto::OrderBook& book, rialto::Client
     }
 }
 
-void cancelRestingOrder(Clients& clients, rialto::OrderBook& book, const rialto::OrderKey& key,
+void cancelRestingOrder(Clients& clients, rialto::Engine& engine, const rialto::OrderKey& key,
                         std::uint64_t command_sequence, std::uint64_t& event_sequence) {
-    const auto result = rialto::processCancelOrder(book, key);
+    const auto result = engine.processCancelOrder(key);
     if (const auto* rejection = std::get_if<rialto::OrderRejection>(&result)) {
-        rejectOrder(clients, book, key, command_sequence, ++event_sequence,
+        rejectOrder(clients, engine, key, command_sequence, ++event_sequence,
                     static_cast<std::uint16_t>(*rejection));
         return;
     }
@@ -264,26 +263,26 @@ void cancelRestingOrder(Clients& clients, rialto::OrderBook& book, const rialto:
     sendCancelled(clients, key, quantity, user_cancel_reason, command_sequence, event_sequence);
 }
 
-void handleRequest(Clients& clients, rialto::OrderBook& book, rialto::ClientId client_id,
+void handleRequest(Clients& clients, rialto::Engine& engine, rialto::ClientId client_id,
                    const rialto::net::Request& request, std::uint64_t command_sequence,
                    std::uint64_t& event_sequence) {
     if (const auto* limit = std::get_if<rialto::net::NewLimitFields>(&request)) {
         std::cout << "NEW_LIMIT order_id=" << limit->order_id << " side=" << sideName(limit->wire_side)
                   << " price_ticks=" << limit->price_ticks << " quantity=" << limit->quantity << '\n';
-        submitLimitOrder(clients, book, client_id, *limit, command_sequence, event_sequence);
+        submitLimitOrder(clients, engine, client_id, *limit, command_sequence, event_sequence);
     } else if (const auto* market = std::get_if<rialto::net::NewMarketFields>(&request)) {
         std::cout << "NEW_MARKET order_id=" << market->order_id << " side=" << sideName(market->wire_side)
                   << " quantity=" << market->quantity << '\n';
-        submitMarketOrder(clients, book, client_id, *market, command_sequence, event_sequence);
+        submitMarketOrder(clients, engine, client_id, *market, command_sequence, event_sequence);
     } else {
         const auto& cancel = std::get<rialto::net::CancelFields>(request);
         std::cout << "CANCEL order_id=" << cancel.order_id << '\n';
         const rialto::OrderKey key{client_id, cancel.order_id};
-        cancelRestingOrder(clients, book, key, command_sequence, event_sequence);
+        cancelRestingOrder(clients, engine, key, command_sequence, event_sequence);
     }
 }
 
-void receiveRequests(Clients& clients, rialto::OrderBook& book, rialto::ClientId client_id,
+void receiveRequests(Clients& clients, rialto::Engine& engine, rialto::ClientId client_id,
                      std::uint64_t& command_sequence, std::uint64_t& event_sequence) {
     std::array<std::uint8_t, 256> incoming;
     bool read_once = false;
@@ -309,7 +308,7 @@ void receiveRequests(Clients& clients, rialto::OrderBook& book, rialto::ClientId
                 return;
             }
             buffer.consume(frame.frame_size);
-            handleRequest(clients, book, client_id, *request, ++command_sequence, event_sequence);
+            handleRequest(clients, engine, client_id, *request, ++command_sequence, event_sequence);
             continue;
         }
 
@@ -335,7 +334,7 @@ void receiveRequests(Clients& clients, rialto::OrderBook& book, rialto::ClientId
                 clients.by_id.erase(client);
                 return;
             }
-            std::cout << "Resting orders at disconnect: " << book.restingOrderCount() << std::endl;
+            std::cout << "Resting orders at disconnect: " << engine.restingOrderCount() << std::endl;
             connection.read_closed = true;
             if (connection.replies.bytes().empty() || !watchClient(clients, EPOLL_CTL_MOD, client_id, connection)) {
                 clients.by_id.erase(client);
@@ -403,7 +402,7 @@ int main() {
 
     std::cout << "Listening on 127.0.0.1:" << port << std::endl;
 
-    rialto::OrderBook book;
+    rialto::Engine engine;
     Clients clients{epoll_fd.get(), {}};
     rialto::ClientId next_client_id = 1;
     std::uint64_t command_sequence = 0;
@@ -424,7 +423,7 @@ int main() {
                 continue;
             }
             if ((ready_event.events & (EPOLLIN | EPOLLRDHUP)) != 0) {
-                receiveRequests(clients, book, client_id, command_sequence, event_sequence);
+                receiveRequests(clients, engine, client_id, command_sequence, event_sequence);
             }
             if ((ready_event.events & EPOLLOUT) != 0) {
                 flushReplies(clients, client_id);

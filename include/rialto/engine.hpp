@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <utility>
@@ -94,6 +95,18 @@ public:
 
     CancelOrderResult processCancelOrder(const OrderKey& key) {
         return rialto::processCancelOrder(book_, key);
+    }
+
+    std::optional<Price> bestBid() const {
+        return book_.bestBid();
+    }
+
+    bool empty() const {
+        return book_.empty();
+    }
+
+    std::size_t restingOrderCount() const {
+        return book_.restingOrderCount();
     }
 
 private:
