@@ -34,6 +34,8 @@ using MarketOrderResult = std::variant<AcceptedMarketOrder, OrderRejection>;
 
 using CancelOrderResult = std::variant<Quantity, OrderRejection>;
 
+using EngineCommandResult = std::variant<AcceptedLimitOrder, AcceptedMarketOrder, Quantity, OrderRejection>;
+
 inline LimitOrderResult processLimitOrder(OrderBook& book, ClientId client_id,
                                           const NewLimitFields& fields) {
     if (fields.wire_side > 1 || fields.price_ticks == 0 ||
@@ -85,6 +87,22 @@ inline CancelOrderResult processCancelOrder(OrderBook& book, const OrderKey& key
 
 class Engine {
 public:
+    EngineCommandResult processCommand(const EngineCommand& command) {
+        const auto to_command_result = [](auto&& result) -> EngineCommandResult {
+            return std::forward<decltype(result)>(result);
+        };
+
+        if (const auto* limit = std::get_if<NewLimitFields>(&command.payload)) {
+            return std::visit(to_command_result, processLimitOrder(command.client_id, *limit));
+        }
+        if (const auto* market = std::get_if<NewMarketFields>(&command.payload)) {
+            return std::visit(to_command_result, processMarketOrder(command.client_id, *market));
+        }
+
+        const auto& cancel = std::get<CancelFields>(command.payload);
+        return std::visit(to_command_result, processCancelOrder({command.client_id, cancel.order_id}));
+    }
+
     LimitOrderResult processLimitOrder(ClientId client_id, const NewLimitFields& fields) {
         return rialto::processLimitOrder(book_, client_id, fields);
     }

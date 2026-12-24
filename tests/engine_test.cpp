@@ -136,6 +136,55 @@ bool testEngineRestsAndCancelsOrder() {
     return true;
 }
 
+bool testProcessCommandRestsMatchesAndCancels() {
+    rialto::Engine engine;
+    const rialto::OrderKey buyer{1, 1};
+    const rialto::OrderKey seller{2, 1};
+
+    const auto placed = engine.processCommand({
+        .client_id = buyer.client_id,
+        .command_sequence = 1,
+        .payload = rialto::NewLimitFields{buyer.order_id, 0, 100, 10},
+    });
+    const auto* accepted_limit = std::get_if<rialto::AcceptedLimitOrder>(&placed);
+    if (!accepted_limit || !accepted_limit->trades.empty() || !accepted_limit->resting ||
+        accepted_limit->resting->key != buyer || accepted_limit->resting->side != rialto::Side::Buy ||
+        accepted_limit->resting->price != 100 || accepted_limit->resting->quantity != 10) {
+        std::cerr << "Expected the limit command to rest client 1's buy of 10 units at 100.\n";
+        return false;
+    }
+
+    const auto matched = engine.processCommand({
+        .client_id = seller.client_id,
+        .command_sequence = 2,
+        .payload = rialto::NewMarketFields{seller.order_id, 1, 4},
+    });
+    const auto* accepted_market = std::get_if<rialto::AcceptedMarketOrder>(&matched);
+    if (!accepted_market || accepted_market->trades.size() != 1 || accepted_market->unfilled != 0) {
+        std::cerr << "Expected one trade to fill the market sell.\n";
+        return false;
+    }
+
+    const auto& trade = accepted_market->trades.front();
+    if (trade.buy_key != buyer || trade.sell_key != seller || trade.price != 100 ||
+        trade.quantity != 4 || trade.buy_remaining != 6 || trade.sell_remaining != 0) {
+        std::cerr << "Expected client 2 to sell 4 units at 100 to client 1, leaving 6 on the buy.\n";
+        return false;
+    }
+
+    const auto cancelled = engine.processCommand({
+        .client_id = buyer.client_id,
+        .command_sequence = 3,
+        .payload = rialto::CancelFields{buyer.order_id},
+    });
+    const auto* quantity = std::get_if<rialto::Quantity>(&cancelled);
+    if (!quantity || *quantity != 6 || engine.restingOrderCount() != 0 || !engine.empty()) {
+        std::cerr << "Expected client 1's cancel command to remove the last 6 units and empty the book.\n";
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 int main() {
@@ -144,5 +193,8 @@ int main() {
     const bool market_passed = testMarketBuyPartiallyFillsAndLeavesBookEmpty();
     const bool cancellation_passed = testOnlyOwnerCanCancelRestingOrder();
     const bool engine_passed = testEngineRestsAndCancelsOrder();
-    return resting_passed && rejection_passed && market_passed && cancellation_passed && engine_passed ? 0 : 1;
+    const bool command_passed = testProcessCommandRestsMatchesAndCancels();
+    const bool passed = resting_passed && rejection_passed && market_passed && cancellation_passed &&
+                        engine_passed && command_passed;
+    return passed ? 0 : 1;
 }
