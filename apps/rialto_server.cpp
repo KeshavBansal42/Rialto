@@ -7,8 +7,11 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <iostream>
+#include <limits>
 #include <span>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <variant>
@@ -16,19 +19,24 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/epoll.h>
+#include <sys/eventfd.h>
 #include <sys/socket.h>
 
-#include "rialto/engine.hpp"
+#include "rialto/engine_worker.hpp"
 #include "rialto/net/codec.hpp"
+#include "rialto/net/event_fd.hpp"
 #include "rialto/net/framing.hpp"
 #include "rialto/types.hpp"
 
 namespace {
 
 constexpr rialto::ClientId listener_id = 0;
+constexpr auto reply_event_id = std::numeric_limits<std::uint64_t>::max();
 constexpr std::uint16_t market_remainder_reason = 5;
 constexpr std::uint16_t user_cancel_reason = 6;
 constexpr std::size_t reply_limit = 64 * 1024;
+constexpr std::size_t command_queue_capacity = 64;
+constexpr std::size_t reply_queue_capacity = 64;
 
 class PendingReplies {
 public:
@@ -71,18 +79,22 @@ struct ClientConnection {
     rialto::SocketFd socket;
     rialto::net::ReceiveBuffer buffer;
     PendingReplies replies;
+    std::size_t commands_in_flight = 0;
     bool read_closed = false;
+    bool read_paused = false;
 };
 
 struct Clients {
     int epoll_fd;
     std::unordered_map<rialto::ClientId, ClientConnection> by_id;
+    std::deque<rialto::ClientId> paused_readers;
+    std::size_t resting_order_count = 0;
 };
 
 bool watchClient(const Clients& clients, int operation, rialto::ClientId client_id,
                  const ClientConnection& connection) {
     epoll_event event{};
-    if (!connection.read_closed) {
+    if (!connection.read_closed && !connection.read_paused) {
         event.events = EPOLLIN | EPOLLRDHUP;
     }
     if (!connection.replies.bytes().empty()) {
@@ -94,6 +106,21 @@ bool watchClient(const Clients& clients, int operation, rialto::ClientId client_
         return false;
     }
     return true;
+}
+
+void refreshClientWatch(Clients& clients, rialto::ClientId client_id) {
+    const auto client = clients.by_id.find(client_id);
+    if (client == clients.by_id.end()) {
+        return;
+    }
+
+    const auto& connection = client->second;
+    if (connection.read_closed && connection.commands_in_flight == 0 && connection.replies.bytes().empty()) {
+        std::cout << "Resting orders at disconnect: " << clients.resting_order_count << std::endl;
+        clients.by_id.erase(client);
+    } else if (!watchClient(clients, EPOLL_CTL_MOD, client_id, connection)) {
+        clients.by_id.erase(client);
+    }
 }
 
 void sendToClient(Clients& clients, rialto::ClientId client_id, std::span<const std::uint8_t> bytes) {
@@ -143,9 +170,7 @@ void flushReplies(Clients& clients, rialto::ClientId client_id) {
         connection.replies.consume(static_cast<std::size_t>(sent));
     }
 
-    if (connection.read_closed || !watchClient(clients, EPOLL_CTL_MOD, client_id, connection)) {
-        clients.by_id.erase(client);
-    }
+    refreshClientWatch(clients, client_id);
 }
 
 const char* sideName(std::uint8_t wire_side) {
@@ -261,14 +286,16 @@ void sendEngineReply(Clients& clients, const rialto::EngineReply& reply, std::ui
     }
 }
 
-void receiveRequests(Clients& clients, rialto::Engine& engine, rialto::ClientId client_id,
-                     std::uint64_t& command_sequence, std::uint64_t& event_sequence) {
+enum class ReceiveStatus { Finished, QueueFull };
+
+ReceiveStatus receiveRequests(Clients& clients, rialto::BoundedQueue<rialto::EngineCommand>& commands,
+                              rialto::ClientId client_id, std::uint64_t& command_sequence) {
     std::array<std::uint8_t, 256> incoming;
     bool read_once = false;
     while (true) {
         const auto client = clients.by_id.find(client_id);
         if (client == clients.by_id.end() || client->second.read_closed) {
-            return;
+            return ReceiveStatus::Finished;
         }
 
         auto& connection = client->second;
@@ -277,30 +304,42 @@ void receiveRequests(Clients& clients, rialto::Engine& engine, rialto::ClientId 
         if (frame.status == rialto::net::FrameStatus::InvalidHeader) {
             std::cerr << "Invalid request header.\n";
             clients.by_id.erase(client);
-            return;
+            return ReceiveStatus::Finished;
         }
         if (frame.status == rialto::net::FrameStatus::Ready) {
             const auto request = rialto::net::decodeRequest(buffer.bytes().first(frame.frame_size));
             if (!request) {
                 std::cerr << "Invalid client request.\n";
                 clients.by_id.erase(client);
-                return;
+                return ReceiveStatus::Finished;
             }
-            buffer.consume(frame.frame_size);
             const rialto::EngineCommand command{
                 .client_id = client_id,
-                .command_sequence = ++command_sequence,
+                .command_sequence = command_sequence + 1,
                 .payload = *request,
             };
+            if (!commands.tryPush(command)) {
+                if (!connection.read_paused) {
+                    connection.read_paused = true;
+                    if (!watchClient(clients, EPOLL_CTL_MOD, client_id, connection)) {
+                        clients.by_id.erase(client);
+                        return ReceiveStatus::Finished;
+                    }
+                }
+                clients.paused_readers.push_back(client_id);
+                return ReceiveStatus::QueueFull;
+            }
+
+            ++command_sequence;
+            ++connection.commands_in_flight;
+            buffer.consume(frame.frame_size);
             logRequest(command.payload);
-            const auto reply = rialto::processEngineCommand(engine, command);
-            sendEngineReply(clients, reply, event_sequence);
             continue;
         }
 
         // One read per readiness event gives other connections a turn.
         if (read_once) {
-            return;
+            return ReceiveStatus::Finished;
         }
         const auto received = ::recv(connection.socket.get(), incoming.data(), incoming.size(), MSG_DONTWAIT);
         if (received == -1) {
@@ -308,24 +347,21 @@ void receiveRequests(Clients& clients, rialto::Engine& engine, rialto::ClientId 
                 continue;
             }
             if (errno == EAGAIN || errno == EWOULDBLOCK) {
-                return;
+                return ReceiveStatus::Finished;
             }
             std::perror("recv");
             clients.by_id.erase(client);
-            return;
+            return ReceiveStatus::Finished;
         }
         if (received == 0) {
             if (!buffer.bytes().empty()) {
                 std::cerr << "Client closed before sending a complete request.\n";
                 clients.by_id.erase(client);
-                return;
+                return ReceiveStatus::Finished;
             }
-            std::cout << "Resting orders at disconnect: " << engine.restingOrderCount() << std::endl;
             connection.read_closed = true;
-            if (connection.replies.bytes().empty() || !watchClient(clients, EPOLL_CTL_MOD, client_id, connection)) {
-                clients.by_id.erase(client);
-            }
-            return;
+            refreshClientWatch(clients, client_id);
+            return ReceiveStatus::Finished;
         }
 
         const std::span<const std::uint8_t> received_bytes{
@@ -333,9 +369,113 @@ void receiveRequests(Clients& clients, rialto::Engine& engine, rialto::ClientId 
         if (!buffer.append(received_bytes)) {
             std::cerr << "Receive buffer is full.\n";
             clients.by_id.erase(client);
-            return;
+            return ReceiveStatus::Finished;
         }
         read_once = true;
+    }
+}
+
+void resumePausedReaders(Clients& clients, rialto::BoundedQueue<rialto::EngineCommand>& commands,
+                         std::uint64_t& command_sequence) {
+    while (!clients.paused_readers.empty()) {
+        const auto client_id = clients.paused_readers.front();
+        clients.paused_readers.pop_front();
+        if (receiveRequests(clients, commands, client_id, command_sequence) == ReceiveStatus::QueueFull) {
+            return;
+        }
+
+        const auto client = clients.by_id.find(client_id);
+        if (client != clients.by_id.end() && !client->second.read_closed) {
+            client->second.read_paused = false;
+            refreshClientWatch(clients, client_id);
+        }
+    }
+}
+
+void drainEngineReplies(Clients& clients, rialto::BoundedQueue<rialto::EngineReply>& replies,
+                        std::uint64_t& event_sequence) {
+    while (const auto reply = replies.tryPop()) {
+        clients.resting_order_count = reply->resting_order_count;
+        sendEngineReply(clients, *reply, event_sequence);
+
+        const auto client_id = reply->key.client_id;
+        const auto client = clients.by_id.find(client_id);
+        if (client != clients.by_id.end()) {
+            auto& connection = client->second;
+            --connection.commands_in_flight;
+            if (connection.read_closed && connection.commands_in_flight == 0 && connection.replies.bytes().empty()) {
+                refreshClientWatch(clients, client_id);
+            }
+        }
+    }
+}
+
+int runGateway(int listener, int epoll_fd, int reply_event_fd,
+               rialto::BoundedQueue<rialto::EngineCommand>& commands,
+               rialto::BoundedQueue<rialto::EngineReply>& replies) {
+    Clients clients{epoll_fd, {}, {}, 0};
+    rialto::ClientId next_client_id = 1;
+    std::uint64_t command_sequence = 0;
+    std::uint64_t event_sequence = 0;
+    while (true) {
+        epoll_event ready_event{};
+        if (::epoll_wait(epoll_fd, &ready_event, 1, -1) == -1) {
+            if (errno == EINTR) {
+                continue;
+            }
+            std::perror("epoll_wait");
+            return 1;
+        }
+        if (ready_event.data.u64 == reply_event_id) {
+            if (!rialto::net::readEventFd(reply_event_fd) && errno != EAGAIN) {
+                std::perror("eventfd_read");
+                return 1;
+            }
+            drainEngineReplies(clients, replies, event_sequence);
+            resumePausedReaders(clients, commands, command_sequence);
+            continue;
+        }
+        if (ready_event.data.u64 != listener_id) {
+            const auto client_id = ready_event.data.u64;
+            if ((ready_event.events & (EPOLLERR | EPOLLHUP)) != 0) {
+                clients.by_id.erase(client_id);
+                continue;
+            }
+            if ((ready_event.events & (EPOLLIN | EPOLLRDHUP)) != 0) {
+                receiveRequests(clients, commands, client_id, command_sequence);
+            }
+            if ((ready_event.events & EPOLLOUT) != 0) {
+                flushReplies(clients, client_id);
+            }
+            continue;
+        }
+        if ((ready_event.events & EPOLLIN) == 0) {
+            std::cerr << "Unexpected event on the listening socket.\n";
+            return 1;
+        }
+
+        int accepted_fd;
+        do {
+            accepted_fd = ::accept(listener, nullptr, nullptr);
+        } while (accepted_fd == -1 && errno == EINTR);
+
+        if (accepted_fd == -1) {
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                continue;
+            }
+            std::perror("accept");
+            return 1;
+        }
+
+        rialto::SocketFd socket(accepted_fd);
+        const auto client_id = next_client_id++;
+        const auto client = clients.by_id.try_emplace(client_id, std::move(socket)).first;
+        if (!watchClient(clients, EPOLL_CTL_ADD, client_id, client->second)) {
+            clients.by_id.erase(client);
+            continue;
+        }
+        const auto hello = rialto::net::encodeHello(client_id);
+        sendToClient(clients, client_id, hello);
     }
 }
 
@@ -386,62 +526,37 @@ int main() {
         return 1;
     }
 
-    std::cout << "Listening on 127.0.0.1:" << port << std::endl;
-
-    rialto::Engine engine;
-    Clients clients{epoll_fd.get(), {}};
-    rialto::ClientId next_client_id = 1;
-    std::uint64_t command_sequence = 0;
-    std::uint64_t event_sequence = 0;
-    while (true) {
-        epoll_event ready_event{};
-        if (::epoll_wait(epoll_fd.get(), &ready_event, 1, -1) == -1) {
-            if (errno == EINTR) {
-                continue;
-            }
-            std::perror("epoll_wait");
-            return 1;
-        }
-        if (ready_event.data.u64 != listener_id) {
-            const auto client_id = ready_event.data.u64;
-            if ((ready_event.events & (EPOLLERR | EPOLLHUP)) != 0) {
-                clients.by_id.erase(client_id);
-                continue;
-            }
-            if ((ready_event.events & (EPOLLIN | EPOLLRDHUP)) != 0) {
-                receiveRequests(clients, engine, client_id, command_sequence, event_sequence);
-            }
-            if ((ready_event.events & EPOLLOUT) != 0) {
-                flushReplies(clients, client_id);
-            }
-            continue;
-        }
-        if ((ready_event.events & EPOLLIN) == 0) {
-            std::cerr << "Unexpected event on the listening socket.\n";
-            return 1;
-        }
-
-        int accepted_fd;
-        do {
-            accepted_fd = ::accept(listener.get(), nullptr, nullptr);
-        } while (accepted_fd == -1 && errno == EINTR);
-
-        if (accepted_fd == -1) {
-            if (errno == EAGAIN || errno == EWOULDBLOCK) {
-                continue;
-            }
-            std::perror("accept");
-            return 1;
-        }
-
-        rialto::SocketFd socket(accepted_fd);
-        const auto client_id = next_client_id++;
-        const auto client = clients.by_id.try_emplace(client_id, std::move(socket)).first;
-        if (!watchClient(clients, EPOLL_CTL_ADD, client_id, client->second)) {
-            clients.by_id.erase(client);
-            continue;
-        }
-        const auto hello = rialto::net::encodeHello(client_id);
-        sendToClient(clients, client_id, hello);
+    const rialto::SocketFd reply_event(::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC));
+    if (reply_event.get() == -1) {
+        std::perror("eventfd");
+        return 1;
     }
+    epoll_event reply_watch{};
+    reply_watch.events = EPOLLIN;
+    reply_watch.data.u64 = reply_event_id;
+    if (::epoll_ctl(epoll_fd.get(), EPOLL_CTL_ADD, reply_event.get(), &reply_watch) == -1) {
+        std::perror("epoll_ctl");
+        return 1;
+    }
+
+    rialto::BoundedQueue<rialto::EngineCommand> commands(command_queue_capacity);
+    rialto::BoundedQueue<rialto::EngineReply> replies(reply_queue_capacity);
+    std::thread worker([&commands, &replies, &reply_event] {
+        rialto::runEngineWorker(commands, replies, [&reply_event] {
+            if (!rialto::net::signalEventFd(reply_event.get())) {
+                std::perror("eventfd_write");
+                return false;
+            }
+            return true;
+        });
+    });
+
+    std::cout << "Listening on 127.0.0.1:" << port << std::endl;
+    const int status = runGateway(listener.get(), epoll_fd.get(), reply_event.get(), commands, replies);
+    commands.close();
+    // Keep making room for replies until the worker has drained accepted commands.
+    while (replies.waitPop()) {
+    }
+    worker.join();
+    return status;
 }

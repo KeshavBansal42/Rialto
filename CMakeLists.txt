@@ -17,9 +17,11 @@ target_compile_features(echo_server PRIVATE cxx_std_20)
 add_executable(echo_client apps/echo_client.cpp)
 target_compile_features(echo_client PRIVATE cxx_std_20)
 
+find_package(Threads REQUIRED)
 add_executable(rialto_server apps/rialto_server.cpp)
 target_compile_features(rialto_server PRIVATE cxx_std_20)
 target_include_directories(rialto_server PRIVATE include)
+target_link_libraries(rialto_server PRIVATE Threads::Threads)
 
 add_executable(rialto_client apps/rialto_client.cpp)
 target_compile_features(rialto_client PRIVATE cxx_std_20)
@@ -64,7 +66,6 @@ if(BUILD_TESTING)
 
     add_test(NAME round_trip_stats_test COMMAND round_trip_stats_test)
 
-    find_package(Threads REQUIRED)
     add_executable(bounded_queue_test tests/bounded_queue_test.cpp)
     target_compile_features(bounded_queue_test PRIVATE cxx_std_20)
     target_include_directories(bounded_queue_test PRIVATE include)
