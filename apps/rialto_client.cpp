@@ -3,6 +3,7 @@
 #include <array>
 #include <cerrno>
 #include <charconv>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -107,6 +108,7 @@ int main(int argc, char* argv[]) {
     std::cout << "Client ID: " << *client_id << '\n';
     constexpr std::uint64_t order_id = 1;
     const auto order = rialto::net::encodeNewLimit(order_id, 0, 100, quantity);
+    const auto send_time = std::chrono::steady_clock::now();
     if (!rialto::net::sendAll(client_socket.get(), order)) {
         return 1;
     }
@@ -137,10 +139,6 @@ int main(int argc, char* argv[]) {
     }
     buffer.consume(reply->size());
 
-    std::cout << "ACCEPTED order_id=" << accepted->order_id
-              << " command_sequence=" << accepted->command_sequence
-              << " event_sequence=" << accepted->event_sequence << '\n';
-
     const auto rested_frame = receiveFrame(client_socket.get(), buffer, "RESTED");
     if (!rested_frame) {
         return 1;
@@ -156,8 +154,15 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
+    const auto elapsed = std::chrono::steady_clock::now() - send_time;
+    const auto round_trip = std::chrono::duration_cast<std::chrono::microseconds>(elapsed);
+
+    std::cout << "ACCEPTED order_id=" << accepted->order_id
+              << " command_sequence=" << accepted->command_sequence
+              << " event_sequence=" << accepted->event_sequence << '\n';
     std::cout << "RESTED order_id=" << rested->order_id << " remaining=" << rested->remaining
               << " command_sequence=" << rested->command_sequence
               << " event_sequence=" << rested->event_sequence << '\n';
+    std::cout << "Order round trip: " << round_trip.count() << " us\n";
     return 0;
 }
