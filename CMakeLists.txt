@@ -63,4 +63,10 @@ if(BUILD_TESTING)
     target_include_directories(round_trip_stats_test PRIVATE apps)
 
     add_test(NAME round_trip_stats_test COMMAND round_trip_stats_test)
+
+    add_executable(bounded_queue_test tests/bounded_queue_test.cpp)
+    target_compile_features(bounded_queue_test PRIVATE cxx_std_20)
+    target_include_directories(bounded_queue_test PRIVATE include)
+
+    add_test(NAME bounded_queue_test COMMAND bounded_queue_test)
 endif()
