@@ -1,10 +1,12 @@
 #include "socket_fd.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <iostream>
 #include <span>
 #include <unordered_map>
@@ -19,7 +21,6 @@
 #include "rialto/book.hpp"
 #include "rialto/net/codec.hpp"
 #include "rialto/net/framing.hpp"
-#include "rialto/net/socket_io.hpp"
 #include "rialto/types.hpp"
 
 namespace {
@@ -30,18 +31,123 @@ constexpr std::uint16_t stale_order_id_reason = 2;
 constexpr std::uint16_t order_not_found_reason = 3;
 constexpr std::uint16_t market_remainder_reason = 5;
 constexpr std::uint16_t user_cancel_reason = 6;
+constexpr std::size_t reply_limit = 64 * 1024;
 
-struct ClientConnection {
-    rialto::SocketFd socket;
-    rialto::net::ReceiveBuffer buffer;
+class PendingReplies {
+public:
+    std::span<const std::uint8_t> bytes() const {
+        return {storage_.data() + first_, end_ - first_};
+    }
+
+    bool append(std::span<const std::uint8_t> reply) {
+        const auto pending = bytes();
+        if (reply.size() > storage_.size() - pending.size()) {
+            return false;
+        }
+        if (reply.size() > storage_.size() - end_) {
+            std::memmove(storage_.data(), pending.data(), pending.size());
+            first_ = 0;
+            end_ = pending.size();
+        }
+        std::copy(reply.begin(), reply.end(), storage_.data() + end_);
+        end_ += reply.size();
+        return true;
+    }
+
+    void consume(std::size_t sent) {
+        first_ += sent;
+        if (first_ == end_) {
+            first_ = 0;
+            end_ = 0;
+        }
+    }
+
+private:
+    std::array<std::uint8_t, reply_limit> storage_{};
+    std::size_t first_ = 0;
+    std::size_t end_ = 0;
 };
 
-using Clients = std::unordered_map<rialto::ClientId, ClientConnection>;
+struct ClientConnection {
+    explicit ClientConnection(rialto::SocketFd accepted_socket) : socket(std::move(accepted_socket)) {}
+
+    rialto::SocketFd socket;
+    rialto::net::ReceiveBuffer buffer;
+    PendingReplies replies;
+    bool read_closed = false;
+};
+
+struct Clients {
+    int epoll_fd;
+    std::unordered_map<rialto::ClientId, ClientConnection> by_id;
+};
+
+bool watchClient(const Clients& clients, int operation, rialto::ClientId client_id,
+                 const ClientConnection& connection) {
+    epoll_event event{};
+    if (!connection.read_closed) {
+        event.events = EPOLLIN | EPOLLRDHUP;
+    }
+    if (!connection.replies.bytes().empty()) {
+        event.events |= EPOLLOUT;
+    }
+    event.data.u64 = client_id;
+    if (::epoll_ctl(clients.epoll_fd, operation, connection.socket.get(), &event) == -1) {
+        std::perror("epoll_ctl");
+        return false;
+    }
+    return true;
+}
 
 void sendToClient(Clients& clients, rialto::ClientId client_id, std::span<const std::uint8_t> bytes) {
-    const auto client = clients.find(client_id);
-    if (client != clients.end() && !rialto::net::sendAll(client->second.socket.get(), bytes)) {
-        clients.erase(client);
+    const auto client = clients.by_id.find(client_id);
+    if (client == clients.by_id.end()) {
+        return;
+    }
+
+    auto& connection = client->second;
+    const bool was_empty = connection.replies.bytes().empty();
+    if (!connection.replies.append(bytes)) {
+        std::cerr << "Disconnecting client " << client_id << " because its reply buffer is full.\n";
+        clients.by_id.erase(client);
+        return;
+    }
+    if (was_empty && !watchClient(clients, EPOLL_CTL_MOD, client_id, connection)) {
+        clients.by_id.erase(client);
+    }
+}
+
+void flushReplies(Clients& clients, rialto::ClientId client_id) {
+    const auto client = clients.by_id.find(client_id);
+    if (client == clients.by_id.end()) {
+        return;
+    }
+
+    auto& connection = client->second;
+    for (auto pending = connection.replies.bytes(); !pending.empty(); pending = connection.replies.bytes()) {
+        const auto sent = ::send(connection.socket.get(), pending.data(), pending.size(),
+                                 MSG_DONTWAIT | MSG_NOSIGNAL);
+        if (sent == -1) {
+            if (errno == EINTR) {
+                continue;
+            }
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                return;
+            }
+            std::perror("send");
+            clients.by_id.erase(client);
+            return;
+        }
+        if (sent == 0) {
+            std::cerr << "send made no progress\n";
+            clients.by_id.erase(client);
+            return;
+        }
+        connection.replies.consume(static_cast<std::size_t>(sent));
+    }
+
+    if (connection.read_closed || !watchClient(clients, EPOLL_CTL_MOD, client_id, connection)) {
+        clients.by_id.erase(client);
     }
 }
 
@@ -199,24 +305,26 @@ void handleRequest(Clients& clients, rialto::OrderBook& book, rialto::ClientId c
 void receiveRequests(Clients& clients, rialto::OrderBook& book, rialto::ClientId client_id,
                      std::uint64_t& command_sequence, std::uint64_t& event_sequence) {
     std::array<std::uint8_t, 256> incoming;
+    bool read_once = false;
     while (true) {
-        const auto client = clients.find(client_id);
-        if (client == clients.end()) {
+        const auto client = clients.by_id.find(client_id);
+        if (client == clients.by_id.end() || client->second.read_closed) {
             return;
         }
 
-        auto& buffer = client->second.buffer;
+        auto& connection = client->second;
+        auto& buffer = connection.buffer;
         const auto frame = rialto::net::peekFrame(buffer.bytes());
         if (frame.status == rialto::net::FrameStatus::InvalidHeader) {
             std::cerr << "Invalid request header.\n";
-            clients.erase(client);
+            clients.by_id.erase(client);
             return;
         }
         if (frame.status == rialto::net::FrameStatus::Ready) {
             const auto request = rialto::net::decodeRequest(buffer.bytes().first(frame.frame_size));
             if (!request) {
                 std::cerr << "Invalid client request.\n";
-                clients.erase(client);
+                clients.by_id.erase(client);
                 return;
             }
             buffer.consume(frame.frame_size);
@@ -224,7 +332,11 @@ void receiveRequests(Clients& clients, rialto::OrderBook& book, rialto::ClientId
             continue;
         }
 
-        const auto received = ::recv(client->second.socket.get(), incoming.data(), incoming.size(), MSG_DONTWAIT);
+        // One read per readiness event gives other connections a turn.
+        if (read_once) {
+            return;
+        }
+        const auto received = ::recv(connection.socket.get(), incoming.data(), incoming.size(), MSG_DONTWAIT);
         if (received == -1) {
             if (errno == EINTR) {
                 continue;
@@ -233,16 +345,20 @@ void receiveRequests(Clients& clients, rialto::OrderBook& book, rialto::ClientId
                 return;
             }
             std::perror("recv");
-            clients.erase(client);
+            clients.by_id.erase(client);
             return;
         }
         if (received == 0) {
-            if (buffer.bytes().empty()) {
-                std::cout << "Resting orders at disconnect: " << book.restingOrderCount() << std::endl;
-            } else {
+            if (!buffer.bytes().empty()) {
                 std::cerr << "Client closed before sending a complete request.\n";
+                clients.by_id.erase(client);
+                return;
             }
-            clients.erase(client);
+            std::cout << "Resting orders at disconnect: " << book.restingOrderCount() << std::endl;
+            connection.read_closed = true;
+            if (connection.replies.bytes().empty() || !watchClient(clients, EPOLL_CTL_MOD, client_id, connection)) {
+                clients.by_id.erase(client);
+            }
             return;
         }
 
@@ -250,9 +366,10 @@ void receiveRequests(Clients& clients, rialto::OrderBook& book, rialto::ClientId
             incoming.data(), static_cast<std::size_t>(received)};
         if (!buffer.append(received_bytes)) {
             std::cerr << "Receive buffer is full.\n";
-            clients.erase(client);
+            clients.by_id.erase(client);
             return;
         }
+        read_once = true;
     }
 }
 
@@ -306,7 +423,7 @@ int main() {
     std::cout << "Listening on 127.0.0.1:" << port << std::endl;
 
     rialto::OrderBook book;
-    Clients clients;
+    Clients clients{epoll_fd.get(), {}};
     rialto::ClientId next_client_id = 1;
     std::uint64_t command_sequence = 0;
     std::uint64_t event_sequence = 0;
@@ -320,7 +437,17 @@ int main() {
             return 1;
         }
         if (ready_event.data.u64 != listener_id) {
-            receiveRequests(clients, book, ready_event.data.u64, command_sequence, event_sequence);
+            const auto client_id = ready_event.data.u64;
+            if ((ready_event.events & (EPOLLERR | EPOLLHUP)) != 0) {
+                clients.by_id.erase(client_id);
+                continue;
+            }
+            if ((ready_event.events & (EPOLLIN | EPOLLRDHUP)) != 0) {
+                receiveRequests(clients, book, client_id, command_sequence, event_sequence);
+            }
+            if ((ready_event.events & EPOLLOUT) != 0) {
+                flushReplies(clients, client_id);
+            }
             continue;
         }
         if ((ready_event.events & EPOLLIN) == 0) {
@@ -343,14 +470,11 @@ int main() {
 
         rialto::SocketFd socket(accepted_fd);
         const auto client_id = next_client_id++;
-        epoll_event client_event{};
-        client_event.events = EPOLLIN | EPOLLRDHUP;
-        client_event.data.u64 = client_id;
-        if (::epoll_ctl(epoll_fd.get(), EPOLL_CTL_ADD, socket.get(), &client_event) == -1) {
-            std::perror("epoll_ctl");
+        const auto client = clients.by_id.try_emplace(client_id, std::move(socket)).first;
+        if (!watchClient(clients, EPOLL_CTL_ADD, client_id, client->second)) {
+            clients.by_id.erase(client);
             continue;
         }
-        clients.emplace(client_id, ClientConnection{std::move(socket), {}});
         const auto hello = rialto::net::encodeHello(client_id);
         sendToClient(clients, client_id, hello);
     }
