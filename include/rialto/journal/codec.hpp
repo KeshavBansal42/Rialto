@@ -14,6 +14,9 @@
 
 namespace rialto::journal {
 
+// Six magic bytes followed by the big-endian format version.
+inline constexpr std::array<std::uint8_t, 8> file_header{'R', 'I', 'A', 'L', 'T', 'O', 0x00, 0x01};
+
 // Big-endian total length (2 bytes), command sequence (8), client ID (8), then the v1 request frame.
 inline constexpr std::size_t record_header_size = 18;
 inline constexpr auto new_limit_record_size = record_header_size + net::encodeNewLimit(0, 0, 0, 0).size();

@@ -54,6 +54,12 @@ if(BUILD_TESTING)
 
     add_test(NAME journal_codec_test COMMAND journal_codec_test)
 
+    add_executable(journal_writer_test tests/journal_writer_test.cpp)
+    target_compile_features(journal_writer_test PRIVATE cxx_std_20)
+    target_include_directories(journal_writer_test PRIVATE include)
+
+    add_test(NAME journal_writer_test COMMAND journal_writer_test)
+
     add_executable(framing_test tests/framing_test.cpp)
     target_compile_features(framing_test PRIVATE cxx_std_20)
     target_include_directories(framing_test PRIVATE include)
