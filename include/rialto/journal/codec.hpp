@@ -24,10 +24,13 @@ inline constexpr std::array<std::uint8_t, 8> file_header{'R', 'I', 'A', 'L', 'T'
 inline constexpr std::size_t record_length_size = 2;
 inline constexpr std::size_t record_header_size = 18;
 inline constexpr std::size_t snapshot_depth_size = 8;
-inline constexpr auto max_record_size = record_header_size + std::max({
-    net::encodeNewLimit(0, 0, 0, 0).size(), net::encodeNewMarket(0, 0, 0).size(),
-    net::encodeCancel(0).size(), net::encodeSubscribe().size() + snapshot_depth_size,
-});
+inline constexpr std::array record_sizes{
+    record_header_size + net::encodeNewLimit(0, 0, 0, 0).size(),
+    record_header_size + net::encodeNewMarket(0, 0, 0).size(),
+    record_header_size + net::encodeCancel(0).size(),
+    record_header_size + net::encodeSubscribe().size() + snapshot_depth_size,
+};
+inline constexpr auto max_record_size = std::ranges::max(record_sizes);
 
 class EncodedCommandRecord {
 public:
@@ -75,7 +78,7 @@ constexpr std::optional<std::size_t> decodeRecordLength(std::span<const std::uin
         return std::nullopt;
     }
     const auto length = detail::readBigEndian(bytes.first(record_length_size));
-    if (length <= record_header_size || length > max_record_size) {
+    if (std::ranges::find(record_sizes, length) == record_sizes.end()) {
         return std::nullopt;
     }
     return static_cast<std::size_t>(length);

@@ -2,9 +2,12 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <span>
+#include <system_error>
 #include <type_traits>
 #include <variant>
 
+#include "rialto/journal/reader.hpp"
 #include "rialto/journal/writer.hpp"
 #include "journal_test_support.hpp"
 
@@ -16,6 +19,8 @@ using rialto::EngineCommand;
 using rialto::NewLimitFields;
 using rialto::NewMarketFields;
 using rialto::SnapshotRequest;
+using rialto::journal::JournalReader;
+using rialto::journal::JournalReadStatus;
 using rialto::journal::JournalWriter;
 
 bool samePayload(const CommandPayload& actual, const CommandPayload& expected) {
@@ -39,7 +44,29 @@ bool samePayload(const CommandPayload& actual, const CommandPayload& expected) {
     }, expected);
 }
 
-bool testWritesCommandsInOrder(const std::filesystem::path& path) {
+bool expectCommands(const std::filesystem::path& path, std::span<const EngineCommand> commands,
+                    JournalReadStatus expected_end) {
+    JournalReader reader(path);
+    for (const auto& expected : commands) {
+        const auto next = reader.readNext();
+        if (next.status != JournalReadStatus::Command || !next.command ||
+            next.command->command_sequence != expected.command_sequence || next.command->client_id != expected.client_id ||
+            !samePayload(next.command->payload, expected.payload)) {
+            std::cerr << "Expected every field of journal command " << expected.command_sequence << " in order.\n";
+            return false;
+        }
+    }
+
+    const auto end = reader.readNext();
+    if (end.status != expected_end || end.command) {
+        std::cerr << "Expected final journal status " << static_cast<int>(expected_end)
+                  << " but got " << static_cast<int>(end.status) << ".\n";
+        return false;
+    }
+    return true;
+}
+
+bool testReadsCompleteJournalAndTruncatedTail(const std::filesystem::path& path) {
     constexpr std::array commands{
         EngineCommand{.client_id = 2, .command_sequence = 42, .payload = NewLimitFields{7, 0, 100, 10}},
         EngineCommand{.client_id = 3, .command_sequence = 43, .payload = NewMarketFields{8, 1, 4}},
@@ -66,32 +93,67 @@ bool testWritesCommandsInOrder(const std::filesystem::path& path) {
         return false;
     }
 
-    std::ifstream file(path, std::ios::binary);
-    if (!rialto::test::readJournalHeader(file)) {
-        std::cerr << "Expected the journal file to begin with the version 1 header.\n";
+    if (!expectCommands(path, commands, JournalReadStatus::EndOfFile)) {
         return false;
     }
 
-    for (const auto& command : commands) {
-        const auto decoded = rialto::test::readJournalRecord(file);
-        if (!decoded || decoded->command_sequence != command.command_sequence || decoded->client_id != command.client_id) {
-            std::cerr << "Expected the original sequence and client for command " << command.command_sequence << ".\n";
-            return false;
-        }
-        if (!samePayload(decoded->payload, command.payload)) {
-            std::cerr << "Expected all payload fields to survive for command " << command.command_sequence << ".\n";
-            return false;
-        }
-    }
-    if (file.peek() != std::ifstream::traits_type::eof() || !file.eof() || file.bad()) {
-        std::cerr << "Expected the journal to end after command 45.\n";
+    std::error_code error;
+    const auto file_size = std::filesystem::file_size(path, error);
+    if (error) {
+        std::cerr << "Could not get the temporary journal size.\n";
         return false;
     }
-    return true;
+    std::filesystem::resize_file(path, file_size - 1, error);
+    if (error) {
+        std::cerr << "Could not truncate the body of the last journal record.\n";
+        return false;
+    }
+    const auto complete_prefix = std::span{commands}.first(3);
+    if (!expectCommands(path, complete_prefix, JournalReadStatus::TruncatedTail)) {
+        return false;
+    }
+
+    const auto last_record = rialto::journal::encodeCommandRecord(commands.back());
+    std::filesystem::resize_file(path, file_size - last_record.bytes().size() + 1, error);
+    if (error) {
+        std::cerr << "Could not truncate the length of the last journal record.\n";
+        return false;
+    }
+    if (!expectCommands(path, complete_prefix, JournalReadStatus::TruncatedTail)) {
+        return false;
+    }
+
+    std::fstream file(path, std::ios::binary | std::ios::in | std::ios::out);
+    file.seekp(-1, std::ios::end);
+    constexpr std::array<char, 2> invalid_length{0, 31};
+    file.write(invalid_length.data(), static_cast<std::streamsize>(invalid_length.size()));
+    file.close();
+    if (!file) {
+        std::cerr << "Could not write an invalid journal record length.\n";
+        return false;
+    }
+    return expectCommands(path, complete_prefix, JournalReadStatus::InvalidRecord);
+}
+
+bool testRejectsUnknownJournalVersion(const std::filesystem::path& path) {
+    if (!expectCommands(path, {}, JournalReadStatus::IoError)) {
+        return false;
+    }
+    std::ofstream file(path, std::ios::binary);
+    constexpr std::array<char, 8> header{'R', 'I', 'A', 'L', 'T', 'O', 0, 2};
+    file.write(header.data(), static_cast<std::streamsize>(header.size()));
+    file.close();
+    if (!file) {
+        std::cerr << "Could not write a journal with an unsupported version.\n";
+        return false;
+    }
+    return expectCommands(path, {}, JournalReadStatus::InvalidHeader);
 }
 
 } // namespace
 
 int main() {
-    return rialto::test::withTemporaryJournalPath(testWritesCommandsInOrder) ? 0 : 1;
+    const bool reads_commands = rialto::test::withTemporaryJournalPath(testReadsCompleteJournalAndTruncatedTail);
+    const bool rejects_version = rialto::test::withTemporaryJournalPath(testRejectsUnknownJournalVersion);
+    return reads_commands && rejects_version ? 0 : 1;
 }
