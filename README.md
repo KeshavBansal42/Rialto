@@ -2,6 +2,31 @@
 
 Rialto is a local exchange simulator with an in-memory order book and a binary TCP gateway.
 
+## Place orders from the terminal
+
+Build and start the server from the repository root.
+
+```sh
+cmake -S . -B build
+cmake --build build --target rialto_server rialto_client
+./build/rialto_server
+```
+
+In a second terminal, run `./build/rialto_client --interactive`.
+
+| Command | Action |
+| --- | --- |
+| `buy 100 10` | Place a limit buy for 10 at 100 ticks. |
+| `sell 101 5` | Place a limit sell for 5 at 101 ticks. |
+| `market buy 5` or `market sell 5` | Buy or sell at the best available prices. |
+| `cancel 1` | Cancel order 1 on this connection. |
+| `subscribe` | Request a fresh book snapshot and stream live level and trade updates. |
+| `help` or `quit` | List commands or close the connection. |
+
+The client prints the ID assigned to each new order. The server leaves resting orders in the book when a client disconnects, so cancel them from the same connection before quitting if you want to clear them.
+
+To see a trade, place `buy 100 10` in one client. Open another interactive client and run `subscribe`, then `market sell 4`. The second client sees the trade and a `LEVEL` update for 6 units at 100. The first client can cancel those 6 units with `cancel 1`.
+
 ## Release TCP round-trip baseline
 
 Measured at commit `9f00967` on an AMD Ryzen 7 6800H running Linux x86-64. The client and server used GCC 13.3.0 with CMake's `Release` configuration (`-O3 -DNDEBUG`).

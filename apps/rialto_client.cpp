@@ -1,3 +1,4 @@
+#include "interactive_client.hpp"
 #include "round_trip_stats.hpp"
 #include "socket_fd.hpp"
 
@@ -25,6 +26,11 @@
 #include "rialto/net/socket_io.hpp"
 
 namespace {
+
+void printUsage(std::ostream& output) {
+    output << "Usage: rialto_client [quantity [sample_count]]\n"
+              "       rialto_client --interactive\n";
+}
 
 std::optional<std::span<const std::uint8_t>> receiveFrame(
     int socket_fd, rialto::net::ReceiveBuffer& buffer, std::string_view frame_name) {
@@ -166,13 +172,19 @@ CycleResult runOrderAndCancel(int socket_fd, rialto::net::ReceiveBuffer& buffer,
 } // namespace
 
 int main(int argc, char* argv[]) {
-    if (argc > 3) {
-        std::cerr << "Usage: rialto_client [quantity [sample_count]]\n";
+    const std::string_view first_argument = argc >= 2 ? argv[1] : "";
+    if (argc == 2 && first_argument == "--help") {
+        printUsage(std::cout);
+        return 0;
+    }
+    const bool interactive = first_argument == "--interactive";
+    if (argc > 3 || (interactive && argc != 2)) {
+        printUsage(std::cerr);
         return 1;
     }
 
     std::uint32_t quantity = 10;
-    if (argc >= 2 && !parseUnsigned(argv[1], quantity)) {
+    if (!interactive && argc >= 2 && !parseUnsigned(first_argument, quantity)) {
         std::cerr << "Quantity must be a 32-bit unsigned integer.\n";
         return 1;
     }
@@ -214,6 +226,10 @@ int main(int argc, char* argv[]) {
     buffer.consume(hello->size());
 
     std::cout << "Client ID: " << *client_id << '\n';
+    if (interactive) {
+        return rialto::runInteractiveClient(client_socket.get(), buffer);
+    }
+
     std::vector<std::chrono::microseconds> samples;
     for (std::uint64_t order_id = 1; order_id <= sample_count; ++order_id) {
         std::chrono::microseconds round_trip{};
