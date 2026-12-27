@@ -1,10 +1,16 @@
+#include <array>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <thread>
+#include <utility>
 #include <variant>
 #include <vector>
 
 #include "rialto/engine_worker.hpp"
+#include "rialto/journal/writer.hpp"
+#include "journal_test_support.hpp"
 
 namespace {
 
@@ -128,10 +134,103 @@ bool testSnapshotBetweenBuyAndCancel() {
     return true;
 }
 
+bool testJournalsAcceptedAndRejectedCommands(const std::filesystem::path& path) {
+    constexpr rialto::ClientId client_id = 2;
+    constexpr std::array submitted{
+        rialto::EngineCommand{client_id, 42, rialto::NewLimitFields{7, 0, 100, 10}},
+        rialto::EngineCommand{client_id, 43, rialto::NewLimitFields{8, 0, 100, 0}},
+    };
+    auto journal = rialto::journal::JournalWriter::create(path);
+    if (!journal) {
+        std::cerr << "Could not open the worker's journal.\n";
+        return false;
+    }
+
+    rialto::BoundedQueue<rialto::EngineCommand> commands(2);
+    rialto::BoundedQueue<rialto::EngineReply> replies(1);
+    if (!commands.tryPush(submitted[0]) || !commands.tryPush(submitted[1])) {
+        std::cerr << "Could not queue both limit commands.\n";
+        return false;
+    }
+    commands.close();
+
+    auto status = rialto::EngineWorkerStatus::Completed;
+    std::thread worker([&commands, &replies, &status, writer = std::move(journal)]() mutable {
+        status = rialto::runEngineWorker(commands, replies, std::move(writer));
+    });
+    const auto first = replies.waitPop();
+    const auto second = replies.waitPop();
+    const auto end = replies.waitPop();
+    worker.join();
+
+    if (status != rialto::EngineWorkerStatus::Completed || end) {
+        std::cerr << "Expected the worker to flush the journal and close the reply queue after both commands.\n";
+        return false;
+    }
+    const auto* accepted = first ? std::get_if<rialto::AcceptedLimitOrder>(&first->result) : nullptr;
+    if (!accepted || !accepted->resting || accepted->resting->quantity != 10 || accepted->resting->price != 100 ||
+        first->command_sequence != 42 || first->client_id != client_id || first->order_id != 7) {
+        std::cerr << "Expected command 42 to rest the buy of 10 at 100.\n";
+        return false;
+    }
+    const auto* rejected = second ? std::get_if<rialto::OrderRejection>(&second->result) : nullptr;
+    if (!rejected || *rejected != rialto::OrderRejection::InvalidOrder || second->command_sequence != 43 ||
+        second->client_id != client_id || second->order_id != 8) {
+        std::cerr << "Expected command 43 to reject the zero-quantity buy.\n";
+        return false;
+    }
+
+    std::ifstream file(path, std::ios::binary);
+    if (!rialto::test::readJournalHeader(file)) {
+        std::cerr << "Expected a complete journal header after the worker joined.\n";
+        return false;
+    }
+    for (const auto& command : submitted) {
+        const auto decoded = rialto::test::readJournalRecord(file);
+        const auto* order = decoded ? std::get_if<rialto::NewLimitFields>(&decoded->payload) : nullptr;
+        const auto& expected = std::get<rialto::NewLimitFields>(command.payload);
+        if (!order || decoded->command_sequence != command.command_sequence || decoded->client_id != command.client_id ||
+            order->order_id != expected.order_id || order->wire_side != expected.wire_side ||
+            order->price_ticks != expected.price_ticks || order->quantity != expected.quantity) {
+            std::cerr << "Expected the journal to preserve command " << command.command_sequence << " in order.\n";
+            return false;
+        }
+    }
+    if (file.peek() != std::ifstream::traits_type::eof() || !file.eof() || file.bad()) {
+        std::cerr << "Expected the worker's journal to contain exactly two commands.\n";
+        return false;
+    }
+    return true;
+}
+
+bool testStopsWhenJournalAppendFails(const std::filesystem::path& path) {
+    auto journal = rialto::journal::JournalWriter::create(path);
+    if (!journal || !journal->close()) {
+        std::cerr << "Could not prepare a closed journal writer.\n";
+        return false;
+    }
+    rialto::BoundedQueue<rialto::EngineCommand> commands(1);
+    rialto::BoundedQueue<rialto::EngineReply> replies(1);
+    const rialto::EngineCommand buy{2, 42, rialto::NewLimitFields{7, 0, 100, 10}};
+    if (!commands.tryPush(buy)) {
+        std::cerr << "Could not queue the buy for the journal failure test.\n";
+        return false;
+    }
+
+    const auto status = rialto::runEngineWorker(commands, replies, std::move(journal));
+    if (status != rialto::EngineWorkerStatus::JournalAppendFailed || commands.tryPush(buy) || replies.waitPop()) {
+        std::cerr << "Expected the append failure to close both queues before the buy was processed.\n";
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 int main() {
     const bool order_replies_passed = testOrderReplies();
     const bool snapshot_passed = testSnapshotBetweenBuyAndCancel();
-    return order_replies_passed && snapshot_passed ? 0 : 1;
+    const bool journal_passed = rialto::test::withTemporaryJournalPath(testJournalsAcceptedAndRejectedCommands);
+    const bool journal_failure_passed = rialto::test::withTemporaryJournalPath(testStopsWhenJournalAppendFails);
+    return order_replies_passed && snapshot_passed && journal_passed && journal_failure_passed ? 0 : 1;
 }
