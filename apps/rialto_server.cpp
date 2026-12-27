@@ -94,6 +94,7 @@ struct ClientConnection {
     std::size_t commands_in_flight = 0;
     bool read_closed = false;
     bool read_paused = false;
+    bool subscribed = false;
 };
 
 struct Clients {
@@ -226,6 +227,19 @@ void sendCancelled(Clients& clients, const rialto::OrderKey& key, rialto::Quanti
     sendToClient(clients, key.client_id, cancelled);
 }
 
+void publishLevelUpdate(Clients& clients, const rialto::LevelUpdate& update, std::uint64_t& event_sequence) {
+    const std::uint8_t wire_side = update.side == rialto::Side::Buy ? 0 : 1;
+    const auto frame = rialto::net::encodeLevel(++event_sequence, wire_side, static_cast<std::uint64_t>(update.price),
+                                                update.aggregate_quantity);
+    for (auto client = clients.by_id.begin(); client != clients.by_id.end();) {
+        // Advance first because sending to a slow subscriber can erase its connection.
+        const auto recipient = client++;
+        if (recipient->second.subscribed) {
+            sendToClient(clients, recipient->first, frame);
+        }
+    }
+}
+
 void sendTradeFills(Clients& clients, const rialto::Trade& trade,
                     std::uint64_t command_sequence, std::uint64_t& event_sequence) {
     const auto price_ticks = static_cast<std::uint64_t>(trade.price);
@@ -334,6 +348,10 @@ void sendSnapshot(Clients& clients, rialto::ClientId client_id, const rialto::Bo
     send_levels(snapshot.bids, 0);
     send_levels(snapshot.asks, 1);
     sendToClient(clients, client_id, rialto::net::encodeSnapEnd(watermark));
+    const auto subscriber = clients.by_id.find(client_id);
+    if (subscriber != clients.by_id.end()) {
+        subscriber->second.subscribed = true;
+    }
 }
 
 void sendEngineReply(Clients& clients, const rialto::EngineReply& reply, std::uint64_t& event_sequence) {
@@ -357,6 +375,7 @@ void sendEngineReply(Clients& clients, const rialto::EngineReply& reply, std::ui
         const auto& cancel = std::get<rialto::AcceptedCancelOrder>(reply.result);
         sendCancelled(clients, key, cancel.cancelled_quantity, user_cancel_reason, reply.command_sequence,
                       event_sequence);
+        publishLevelUpdate(clients, cancel.level_update, event_sequence);
     }
 }
 
