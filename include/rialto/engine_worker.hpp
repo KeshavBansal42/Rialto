@@ -11,7 +11,8 @@ void runEngineWorker(BoundedQueue<EngineCommand>& commands, BoundedQueue<EngineR
                      NotifyReply notify_reply) {
     Engine engine;
     while (const auto command = commands.waitPop()) {
-        if (!replies.waitPush(processEngineCommand(engine, *command)) || !notify_reply()) {
+        const auto pushed = replies.waitPushWithResult(processEngineCommand(engine, *command));
+        if (pushed == QueuePushResult::Closed || (pushed == QueuePushResult::PushedToEmpty && !notify_reply())) {
             commands.close();
             break;
         }

@@ -1,4 +1,5 @@
 #include <cerrno>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <iostream>
@@ -11,6 +12,70 @@
 #include "rialto/engine_worker.hpp"
 #include "rialto/net/event_fd.hpp"
 #include "socket_fd.hpp"
+
+namespace {
+
+using namespace std::chrono_literals;
+
+constexpr rialto::ClientId client_id = 7;
+constexpr std::uint64_t first_sequence = 42;
+
+rialto::EngineCommand buyCommand(rialto::OrderId order_id) {
+    return {
+        .client_id = client_id,
+        .command_sequence = first_sequence + order_id - 1,
+        .payload = rialto::NewLimitFields{order_id, 0, 100, 10},
+    };
+}
+
+bool expectOneNotification(int epoll_fd, int reply_event_fd) {
+    epoll_event ready{};
+    int ready_count;
+    do {
+        ready_count = ::epoll_wait(epoll_fd, &ready, 1, 1000);
+    } while (ready_count == -1 && errno == EINTR);
+
+    return ready_count == 1 && ready.data.fd == reply_event_fd && (ready.events & EPOLLIN) != 0 &&
+           rialto::net::readEventFd(reply_event_fd) == 1;
+}
+
+bool expectRestedReply(rialto::BoundedQueue<rialto::EngineReply>& replies, rialto::OrderId order_id) {
+    const auto reply = replies.tryPop();
+    if (!reply || reply->key != rialto::OrderKey{client_id, order_id} ||
+        reply->command_sequence != first_sequence + order_id - 1) {
+        return false;
+    }
+
+    const auto* accepted = std::get_if<rialto::AcceptedLimitOrder>(&reply->result);
+    return accepted && accepted->trades.empty() && accepted->resting &&
+           accepted->resting->price == 100 && accepted->resting->quantity == 10;
+}
+
+bool verifyReplyNotifications(int epoll_fd, int reply_event_fd,
+                              rialto::BoundedQueue<rialto::EngineCommand>& commands,
+                              rialto::BoundedQueue<rialto::EngineReply>& replies) {
+    const auto deadline = std::chrono::steady_clock::now() + 1s;
+    while (replies.size() < 2 && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(1ms);
+    }
+
+    if (replies.size() != 2 || !expectOneNotification(epoll_fd, reply_event_fd)) {
+        std::cerr << "Expected two queued replies to share one eventfd notification.\n";
+        return false;
+    }
+    if (!expectRestedReply(replies, 1) || !expectRestedReply(replies, 2) || replies.size() != 0) {
+        std::cerr << "Expected to drain both rested replies in order.\n";
+        return false;
+    }
+    if (!commands.tryPush(buyCommand(3)) || !expectOneNotification(epoll_fd, reply_event_fd) ||
+        !expectRestedReply(replies, 3)) {
+        std::cerr << "Expected the third reply to signal eventfd after the queue was drained.\n";
+        return false;
+    }
+    return true;
+}
+
+} // namespace
 
 int main() {
     const rialto::SocketFd reply_event(::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC));
@@ -33,48 +98,29 @@ int main() {
         return 1;
     }
 
-    rialto::BoundedQueue<rialto::EngineCommand> commands(1);
-    rialto::BoundedQueue<rialto::EngineReply> replies(1);
-    constexpr rialto::OrderKey key{7, 1};
-    constexpr std::uint64_t command_sequence = 42;
+    rialto::BoundedQueue<rialto::EngineCommand> commands(2);
+    rialto::BoundedQueue<rialto::EngineReply> replies(2);
+    if (!commands.tryPush(buyCommand(1)) || !commands.tryPush(buyCommand(2))) {
+        std::cerr << "Expected both initial commands to fit in the queue.\n";
+        return 1;
+    }
 
     std::thread worker([&commands, &replies, &reply_event] {
         rialto::runEngineWorker(commands, replies, [&reply_event] {
             return rialto::net::signalEventFd(reply_event.get());
         });
     });
-    const bool submitted = commands.tryPush(rialto::EngineCommand{
-        .client_id = key.client_id,
-        .command_sequence = command_sequence,
-        .payload = rialto::NewLimitFields{key.order_id, 0, 100, 10},
-    });
+    const bool passed = verifyReplyNotifications(epoll_fd.get(), reply_event.get(), commands, replies);
     commands.close();
-
-    epoll_event ready{};
-    constexpr int timeout_ms = 1000;
-    int ready_count;
-    do {
-        ready_count = ::epoll_wait(epoll_fd.get(), &ready, 1, timeout_ms);
-    } while (ready_count == -1 && errno == EINTR);
-
-    const auto notifications = rialto::net::readEventFd(reply_event.get());
-    const auto reply = replies.tryPop();
+    if (!passed) {
+        replies.close();
+    }
     worker.join();
-
-    if (!submitted || ready_count != 1 || ready.data.fd != reply_event.get() ||
-        (ready.events & EPOLLIN) == 0) {
-        std::cerr << "Expected epoll_wait to report the reply eventfd before the timeout.\n";
+    if (!passed) {
         return 1;
     }
-    if (notifications != 1 || !reply || reply->key != key || reply->command_sequence != command_sequence) {
-        std::cerr << "Expected one notification and a queued reply for the submitted command.\n";
-        return 1;
-    }
-
-    const auto* accepted = std::get_if<rialto::AcceptedLimitOrder>(&reply->result);
-    if (!accepted || !accepted->trades.empty() || !accepted->resting ||
-        accepted->resting->price != 100 || accepted->resting->quantity != 10) {
-        std::cerr << "Expected the notified reply to rest 10 units at 100.\n";
+    if (rialto::net::readEventFd(reply_event.get()) || replies.tryPop()) {
+        std::cerr << "Expected no additional notifications or replies after the worker finished.\n";
         return 1;
     }
     return 0;

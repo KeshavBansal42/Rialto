@@ -26,7 +26,22 @@ Measured at commit `ae9c0da` with the same machine, compiler, Release flags, and
 
 Across the three runs, the median p50 rose from 27.0 to 41.0 µs (+52%) and the median p95 rose from 45 to 61 µs (+36%).
 
-## Reproduce the benchmark
+## Release TCP benchmark with two concurrent clients
+
+Compared the synchronous server at `9f00967` with the threaded server at `3d0b678` on the same machine and with the same Release build flags. Each version handled a warmup of 100 cycles per client, followed by three measured trials with two concurrent clients completing 1,000 cycles each. Each cycle placed a buy for 10 units at 100 and cancelled it.
+
+Wall time starts just before launching the two measured clients and ends when Linux reports that both have exited. The table shows the median of each metric across the three trials. Combined throughput is 2,000 completed cycles divided by the median wall time.
+
+The host denied `perf stat` access (`perf_event_paranoid=4`). Server CPU time came from the Linux process CPU clock. Context switches came from the voluntary and involuntary counters in `/proc`, summed across the server's threads over each trial.
+
+| Release server | Client 1 p50 / p95 (µs) | Client 2 p50 / p95 (µs) | Wall time (ms) | Combined cycles/s | Server CPU time (ms) | Server context switches |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Synchronous | 25 / 50 | 25 / 43 | 66.17 | 30,226 | 57.97 | 451 |
+| Threaded | 28 / 42 | 28 / 43 | 67.10 | 29,808 | 71.09 | 6,125 |
+
+The threaded server took 1.4% longer at the median, used 22.6% more CPU time, and had 13.6 times as many context switches. Both clients saw higher p50 latency. Client 1's p95 fell from 50 to 42 µs, and client 2's p95 was 43 µs on both versions. Both servers ended each trial with an empty book.
+
+## Reproduce the single-client benchmark
 
 Build and launch the server from the repository root at the revision you want to measure.
 
