@@ -62,6 +62,12 @@ struct RestedFields {
     std::uint32_t remaining;
 };
 
+struct SnapLevelFields {
+    std::uint8_t wire_side;
+    std::uint64_t price_ticks;
+    std::uint64_t aggregate_quantity;
+};
+
 namespace detail {
 
 inline constexpr std::size_t header_size = 4;
@@ -89,6 +95,8 @@ inline constexpr std::uint16_t rested_frame_size = 32;
 inline constexpr std::uint8_t rested_type = 0x85;
 inline constexpr std::uint16_t snapshot_marker_frame_size = 12;
 inline constexpr std::uint8_t snap_begin_type = 0x92;
+inline constexpr std::uint16_t snap_level_frame_size = 21;
+inline constexpr std::uint8_t snap_level_type = 0x93;
 inline constexpr std::uint8_t snap_end_type = 0x94;
 
 constexpr std::uint8_t* writeBigEndian(std::uint8_t* output, std::uint64_t value,
@@ -448,6 +456,31 @@ constexpr std::array<std::uint8_t, detail::snapshot_marker_frame_size> encodeSna
 
 constexpr std::optional<std::uint64_t> decodeSnapBegin(std::span<const std::uint8_t> bytes) noexcept {
     return detail::decodeSnapshotMarker(bytes, detail::snap_begin_type);
+}
+
+constexpr std::array<std::uint8_t, detail::snap_level_frame_size> encodeSnapLevel(
+    std::uint8_t wire_side, std::uint64_t price_ticks, std::uint64_t aggregate_quantity) noexcept {
+    std::array<std::uint8_t, detail::snap_level_frame_size> frame{};
+    const auto header = encodeHeader(detail::snap_level_frame_size, detail::snap_level_type);
+
+    auto* body = std::copy(header.begin(), header.end(), frame.data());
+    *body = wire_side;
+    auto* quantity_field = detail::writeBigEndian(body + 1, price_ticks, 8);
+    detail::writeBigEndian(quantity_field, aggregate_quantity, 8);
+    return frame;
+}
+
+constexpr std::optional<SnapLevelFields> decodeSnapLevel(std::span<const std::uint8_t> bytes) noexcept {
+    if (!detail::isExactFrame(bytes, detail::snap_level_frame_size, detail::snap_level_type)) {
+        return std::nullopt;
+    }
+
+    const auto body = bytes.subspan(detail::header_size);
+    return SnapLevelFields{
+        .wire_side = body[0],
+        .price_ticks = detail::readBigEndian(body.subspan(1, 8)),
+        .aggregate_quantity = detail::readBigEndian(body.subspan(9, 8)),
+    };
 }
 
 constexpr std::array<std::uint8_t, detail::snapshot_marker_frame_size> encodeSnapEnd(

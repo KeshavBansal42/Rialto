@@ -27,6 +27,7 @@ using rialto::net::decodeRequest;
 using rialto::net::decodeRested;
 using rialto::net::decodeSnapBegin;
 using rialto::net::decodeSnapEnd;
+using rialto::net::decodeSnapLevel;
 using rialto::net::decodeSubscribe;
 using rialto::net::encodeAccepted;
 using rialto::net::encodeCancel;
@@ -40,6 +41,7 @@ using rialto::net::encodeRejected;
 using rialto::net::encodeRested;
 using rialto::net::encodeSnapBegin;
 using rialto::net::encodeSnapEnd;
+using rialto::net::encodeSnapLevel;
 using rialto::net::encodeSubscribe;
 using rialto::net::FillFields;
 using rialto::net::NewLimitFields;
@@ -640,6 +642,38 @@ bool testSnapshotMarkerTypes() {
            expect(!decodeSnapEnd(encodeSnapBegin(42)), "Accepted a SNAP_BEGIN frame as SNAP_END.");
 }
 
+bool testSnapLevelRoundTrip() {
+    constexpr std::uint64_t aggregate_quantity = 4'294'967'296ULL;
+    constexpr std::array<std::uint8_t, 21> expected{
+        0x00, 0x15, 0x01, 0x93,
+        0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x64,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+    };
+
+    const auto encoded = encodeSnapLevel(0, 100, aggregate_quantity);
+    const auto decoded = decodeSnapLevel(encoded);
+    return expect(encoded == expected, "Encoded SNAP_LEVEL differs from the expected bytes.") &&
+           expect(decoded && decoded->wire_side == 0 && decoded->price_ticks == 100 &&
+                      decoded->aggregate_quantity == aggregate_quantity,
+                  "Expected a SNAP_LEVEL bid at 100 with a 64-bit aggregate quantity of 4,294,967,296.");
+}
+
+bool testSnapLevelRejectsMalformedFrames() {
+    const auto encoded = encodeSnapLevel(0, 100, 4'294'967'296ULL);
+    const std::span<const std::uint8_t> bytes{encoded};
+    for (std::size_t size = 0; size < bytes.size(); ++size) {
+        if (decodeSnapLevel(bytes.first(size))) {
+            std::cerr << "Accepted a SNAP_LEVEL prefix of " << size << " bytes.\n";
+            return false;
+        }
+    }
+
+    auto wrong_type = encoded;
+    wrong_type[3] = 0x92;
+    return expect(!decodeSnapLevel(wrong_type), "Accepted a frame with SNAP_BEGIN type as SNAP_LEVEL.");
+}
+
 } // namespace
 
 int main() {
@@ -670,6 +704,8 @@ int main() {
     const bool rested_malformed_frames_passed = testRestedMalformedFrames();
     const bool snapshot_marker_round_trips_passed = testSnapshotMarkerRoundTrips();
     const bool snapshot_marker_types_passed = testSnapshotMarkerTypes();
+    const bool snapshot_level_round_trip_passed = testSnapLevelRoundTrip();
+    const bool snapshot_level_malformed_frames_passed = testSnapLevelRejectsMalformedFrames();
     if (!valid_headers_passed || !malformed_headers_passed || !golden_frames_passed ||
         !malformed_frames_passed || !round_trips_passed || !market_golden_frame_passed ||
         !market_malformed_frames_passed || !cancel_golden_frame_passed || !cancel_malformed_frames_passed ||
@@ -681,7 +717,8 @@ int main() {
         !fill_golden_frame_passed || !fill_malformed_frames_passed ||
         !cancelled_golden_frame_passed || !cancelled_malformed_frames_passed ||
         !rested_golden_frame_passed || !rested_malformed_frames_passed ||
-        !snapshot_marker_round_trips_passed || !snapshot_marker_types_passed) {
+        !snapshot_marker_round_trips_passed || !snapshot_marker_types_passed ||
+        !snapshot_level_round_trip_passed || !snapshot_level_malformed_frames_passed) {
         return 1;
     }
     return 0;
