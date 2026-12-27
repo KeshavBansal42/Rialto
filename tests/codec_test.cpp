@@ -20,6 +20,7 @@ using rialto::net::decodeCancelled;
 using rialto::net::decodeFill;
 using rialto::net::decodeHeader;
 using rialto::net::decodeHello;
+using rialto::net::decodeLevel;
 using rialto::net::decodeNewLimit;
 using rialto::net::decodeNewMarket;
 using rialto::net::decodeRejected;
@@ -35,6 +36,7 @@ using rialto::net::encodeCancelled;
 using rialto::net::encodeFill;
 using rialto::net::encodeHeader;
 using rialto::net::encodeHello;
+using rialto::net::encodeLevel;
 using rialto::net::encodeNewLimit;
 using rialto::net::encodeNewMarket;
 using rialto::net::encodeRejected;
@@ -622,6 +624,35 @@ bool testRestedMalformedFrames() {
            expect(!decodeRested(with_trailing_byte), "Accepted an extra byte after a RESTED frame.");
 }
 
+bool testLevelRoundTrip() {
+    constexpr std::uint64_t event_sequence = 0x0102030405060708ULL;
+    constexpr std::array<std::uint8_t, 29> expected{
+        0x00, 0x1D, 0x01, 0x90,
+        0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
+        0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x64,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x06,
+    };
+
+    const auto encoded = encodeLevel(event_sequence, 0, 100, 6);
+    const auto decoded = decodeLevel(encoded);
+    constexpr std::uint64_t wide_quantity = 4'294'967'296ULL;
+    const auto wide = decodeLevel(encodeLevel(event_sequence, 0, 100, wide_quantity));
+    return expect(encoded == expected, "Encoded LEVEL differs from the expected bytes.") &&
+           expect(decoded && decoded->event_sequence == event_sequence && decoded->wire_side == 0 &&
+                      decoded->price_ticks == 100 && decoded->aggregate_quantity == 6,
+                  "Expected a LEVEL bid update for 6 units at 100 with the original event sequence.") &&
+           expect(wide && wide->aggregate_quantity == wide_quantity,
+                  "Expected LEVEL to preserve the full 64-bit aggregate quantity.");
+}
+
+bool testLevelRemovalRoundTrip() {
+    const auto decoded = decodeLevel(encodeLevel(9, 0, 100, 0));
+    return expect(decoded && decoded->event_sequence == 9 && decoded->wire_side == 0 &&
+                      decoded->price_ticks == 100 && decoded->aggregate_quantity == 0,
+                  "Expected LEVEL to preserve the zero quantity that removes the bid at 100.");
+}
+
 bool testSnapshotMarkerRoundTrips() {
     constexpr std::uint64_t watermark = 0xFEDCBA9876543210ULL;
     constexpr std::array<std::uint8_t, 12> expected_begin{
@@ -704,6 +735,8 @@ int main() {
     const bool cancelled_malformed_frames_passed = testCancelledMalformedFrames();
     const bool rested_golden_frame_passed = testRestedGoldenFrame();
     const bool rested_malformed_frames_passed = testRestedMalformedFrames();
+    const bool level_round_trip_passed = testLevelRoundTrip();
+    const bool level_removal_round_trip_passed = testLevelRemovalRoundTrip();
     const bool snapshot_marker_round_trips_passed = testSnapshotMarkerRoundTrips();
     const bool snapshot_marker_types_passed = testSnapshotMarkerTypes();
     const bool snapshot_level_round_trip_passed = testSnapLevelRoundTrip();
@@ -719,6 +752,7 @@ int main() {
         !fill_golden_frame_passed || !fill_malformed_frames_passed ||
         !cancelled_golden_frame_passed || !cancelled_malformed_frames_passed ||
         !rested_golden_frame_passed || !rested_malformed_frames_passed ||
+        !level_round_trip_passed || !level_removal_round_trip_passed ||
         !snapshot_marker_round_trips_passed || !snapshot_marker_types_passed ||
         !snapshot_level_round_trip_passed || !snapshot_level_malformed_frames_passed) {
         return 1;

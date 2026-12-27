@@ -64,6 +64,13 @@ struct RestedFields {
     std::uint32_t remaining;
 };
 
+struct LevelFields {
+    std::uint64_t event_sequence;
+    std::uint8_t wire_side;
+    std::uint64_t price_ticks;
+    std::uint64_t aggregate_quantity;
+};
+
 struct SnapLevelFields {
     std::uint8_t wire_side;
     std::uint64_t price_ticks;
@@ -95,6 +102,8 @@ inline constexpr std::uint16_t cancelled_frame_size = 34;
 inline constexpr std::uint8_t cancelled_type = 0x84;
 inline constexpr std::uint16_t rested_frame_size = 32;
 inline constexpr std::uint8_t rested_type = 0x85;
+inline constexpr std::uint16_t level_frame_size = 29;
+inline constexpr std::uint8_t level_type = 0x90;
 inline constexpr std::uint16_t snapshot_marker_frame_size = 12;
 inline constexpr std::uint8_t snap_begin_type = 0x92;
 inline constexpr std::uint16_t snap_level_frame_size = 21;
@@ -453,6 +462,35 @@ constexpr std::optional<RestedFields> decodeRested(std::span<const std::uint8_t>
         .event_sequence = detail::readBigEndian(body.subspan(8, 8)),
         .order_id = detail::readBigEndian(body.subspan(16, 8)),
         .remaining = static_cast<std::uint32_t>(detail::readBigEndian(body.subspan(24, 4))),
+    };
+}
+
+constexpr std::array<std::uint8_t, detail::level_frame_size> encodeLevel(
+    std::uint64_t event_sequence, std::uint8_t wire_side, std::uint64_t price_ticks,
+    std::uint64_t aggregate_quantity) noexcept {
+    std::array<std::uint8_t, detail::level_frame_size> frame{};
+    const auto header = encodeHeader(detail::level_frame_size, detail::level_type);
+
+    auto* next_field = std::copy(header.begin(), header.end(), frame.data());
+    next_field = detail::writeBigEndian(next_field, event_sequence, 8);
+    *next_field = wire_side;
+    ++next_field;
+    next_field = detail::writeBigEndian(next_field, price_ticks, 8);
+    detail::writeBigEndian(next_field, aggregate_quantity, 8);
+    return frame;
+}
+
+constexpr std::optional<LevelFields> decodeLevel(std::span<const std::uint8_t> bytes) noexcept {
+    if (!detail::isExactFrame(bytes, detail::level_frame_size, detail::level_type)) {
+        return std::nullopt;
+    }
+
+    const auto body = bytes.subspan(detail::header_size);
+    return LevelFields{
+        .event_sequence = detail::readBigEndian(body.subspan(0, 8)),
+        .wire_side = body[8],
+        .price_ticks = detail::readBigEndian(body.subspan(9, 8)),
+        .aggregate_quantity = detail::readBigEndian(body.subspan(17, 8)),
     };
 }
 
