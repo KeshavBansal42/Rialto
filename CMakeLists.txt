@@ -129,7 +129,15 @@ if(BUILD_TESTING)
     add_dependencies(server_limit_level_test rialto_server)
 
     add_test(NAME server_limit_level_test COMMAND server_limit_level_test $<TARGET_FILE:rialto_server>)
+
+    add_executable(server_slow_subscriber_test tests/server_slow_subscriber_test.cpp)
+    target_compile_features(server_slow_subscriber_test PRIVATE cxx_std_20)
+    target_include_directories(server_slow_subscriber_test PRIVATE include apps)
+    target_link_libraries(server_slow_subscriber_test PRIVATE Threads::Threads)
+    add_dependencies(server_slow_subscriber_test rialto_server)
+
+    add_test(NAME server_slow_subscriber_test COMMAND server_slow_subscriber_test $<TARGET_FILE:rialto_server>)
     set_tests_properties(server_shutdown_test server_stress_test server_snapshot_test server_market_level_test
-                         server_limit_level_test
+                         server_limit_level_test server_slow_subscriber_test
                          PROPERTIES TIMEOUT 15 RESOURCE_LOCK rialto_port_9000)
 endif()
