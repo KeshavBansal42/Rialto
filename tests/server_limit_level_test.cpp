@@ -47,12 +47,13 @@ int main(int argc, char* argv[]) {
         !expectBytes(subscriber.get(), encodeAccepted(sell_command, 4, sell_id)) ||
         !expectBytes(buyer.get(), encodeFill(sell_command, 5, buy_id, trade_id, 100, 4, 0)) ||
         !expectBytes(subscriber.get(), encodeFill(sell_command, 6, sell_id, trade_id, 100, 4, 2)) ||
-        !expectBytes(subscriber.get(), encodeRested(sell_command, 7, sell_id, 2))) {
-        std::cerr << "Expected the limit sell to fill 4 at 100 and rest its remaining 2.\n";
+        !expectBytes(subscriber.get(), encodeTrade(7, 100, 4)) ||
+        !expectBytes(subscriber.get(), encodeRested(sell_command, 8, sell_id, 2))) {
+        std::cerr << "Expected the limit sell to report a trade of 4 at 100 and rest its remaining 2.\n";
         return 1;
     }
-    if (!expectBytes(subscriber.get(), encodeLevel(8, 0, 100, 0)) ||
-        !expectBytes(subscriber.get(), encodeLevel(9, 1, 100, 2))) {
+    if (!expectBytes(subscriber.get(), encodeLevel(9, 0, 100, 0)) ||
+        !expectBytes(subscriber.get(), encodeLevel(10, 1, 100, 2))) {
         std::cerr << "Expected the subscriber to receive bid 0 at 100 followed by ask 2 at 100.\n";
         return 1;
     }

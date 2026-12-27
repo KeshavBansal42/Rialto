@@ -227,10 +227,7 @@ void sendCancelled(Clients& clients, const rialto::OrderKey& key, rialto::Quanti
     sendToClient(clients, key.client_id, cancelled);
 }
 
-void publishLevelUpdate(Clients& clients, const rialto::LevelUpdate& update, std::uint64_t& event_sequence) {
-    const std::uint8_t wire_side = update.side == rialto::Side::Buy ? 0 : 1;
-    const auto frame = rialto::net::encodeLevel(++event_sequence, wire_side, static_cast<std::uint64_t>(update.price),
-                                                update.aggregate_quantity);
+void sendToSubscribers(Clients& clients, std::span<const std::uint8_t> frame) {
     for (auto client = clients.by_id.begin(); client != clients.by_id.end();) {
         // Advance first because sending to a slow subscriber can erase its connection.
         const auto recipient = client++;
@@ -240,8 +237,15 @@ void publishLevelUpdate(Clients& clients, const rialto::LevelUpdate& update, std
     }
 }
 
-void sendTradeFills(Clients& clients, const rialto::Trade& trade,
-                    std::uint64_t command_sequence, std::uint64_t& event_sequence) {
+void publishLevelUpdate(Clients& clients, const rialto::LevelUpdate& update, std::uint64_t& event_sequence) {
+    const std::uint8_t wire_side = update.side == rialto::Side::Buy ? 0 : 1;
+    const auto frame = rialto::net::encodeLevel(++event_sequence, wire_side, static_cast<std::uint64_t>(update.price),
+                                                update.aggregate_quantity);
+    sendToSubscribers(clients, frame);
+}
+
+void sendTradeEvents(Clients& clients, const rialto::Trade& trade,
+                     std::uint64_t command_sequence, std::uint64_t& event_sequence) {
     const auto price_ticks = static_cast<std::uint64_t>(trade.price);
     // Assign both event numbers even if one of the owners has disconnected.
     const auto buy_event_sequence = ++event_sequence;
@@ -254,14 +258,17 @@ void sendTradeFills(Clients& clients, const rialto::Trade& trade,
     const auto sell_fill = rialto::net::encodeFill(command_sequence, sell_event_sequence, trade.sell_key.order_id,
                                                  trade_id, price_ticks, trade.quantity, trade.sell_remaining);
     sendToClient(clients, trade.sell_key.client_id, sell_fill);
+
+    const auto trade_frame = rialto::net::encodeTrade(++event_sequence, price_ticks, trade.quantity);
+    sendToSubscribers(clients, trade_frame);
 }
 
-void sendAcceptedAndFills(Clients& clients, const rialto::OrderKey& key, std::span<const rialto::Trade> trades,
-                          std::uint64_t command_sequence, std::uint64_t& event_sequence) {
+void sendAcceptedAndTradeEvents(Clients& clients, const rialto::OrderKey& key, std::span<const rialto::Trade> trades,
+                                std::uint64_t command_sequence, std::uint64_t& event_sequence) {
     const auto accepted = rialto::net::encodeAccepted(command_sequence, ++event_sequence, key.order_id);
     sendToClient(clients, key.client_id, accepted);
     for (const auto& trade : trades) {
-        sendTradeFills(clients, trade, command_sequence, event_sequence);
+        sendTradeEvents(clients, trade, command_sequence, event_sequence);
     }
 }
 
@@ -278,7 +285,7 @@ void sendLimitResult(Clients& clients, const rialto::OrderKey& key, const rialto
         std::cout << "Best bid: " << *reply.best_bid << '\n';
     }
 
-    sendAcceptedAndFills(clients, key, trades, reply.command_sequence, event_sequence);
+    sendAcceptedAndTradeEvents(clients, key, trades, reply.command_sequence, event_sequence);
     if (resting) {
         const auto rested = rialto::net::encodeRested(reply.command_sequence, ++event_sequence,
                                                      resting->key.order_id, resting->quantity);
@@ -297,7 +304,7 @@ void sendMarketResult(Clients& clients, const rialto::OrderKey& key, const rialt
     const auto& [trades, unfilled, level_updates] = result;
     std::cout << "ACCEPTED client_id=" << key.client_id << " order_id=" << key.order_id
               << " trades=" << trades.size() << '\n';
-    sendAcceptedAndFills(clients, key, trades, reply.command_sequence, event_sequence);
+    sendAcceptedAndTradeEvents(clients, key, trades, reply.command_sequence, event_sequence);
     if (unfilled > 0) {
         sendCancelled(clients, key, unfilled, market_remainder_reason, reply.command_sequence, event_sequence);
     }

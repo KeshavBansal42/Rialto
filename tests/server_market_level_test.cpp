@@ -54,8 +54,9 @@ int main(int argc, char* argv[]) {
         std::cerr << "Expected a fill of 4 at 100 with 2 left on the first buy.\n";
         return 1;
     }
-    if (!expectBytes(subscriber.get(), encodeLevel(10, 0, 100, 6))) {
-        std::cerr << "Expected the subscriber to receive a bid LEVEL of 6 at 100 after the fill.\n";
+    if (!expectBytes(subscriber.get(), encodeTrade(10, 100, 4)) ||
+        !expectBytes(subscriber.get(), encodeLevel(11, 0, 100, 6))) {
+        std::cerr << "Expected one TRADE of 4 at 100 followed by a bid LEVEL of 6 at 100.\n";
         return 1;
     }
 
