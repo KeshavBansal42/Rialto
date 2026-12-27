@@ -35,6 +35,7 @@ using LimitOrderResult = std::variant<AcceptedLimitOrder, OrderRejection>;
 struct AcceptedMarketOrder {
     std::vector<Trade> trades;
     Quantity unfilled;
+    std::vector<LevelUpdate> level_updates;
 };
 
 using MarketOrderResult = std::variant<AcceptedMarketOrder, OrderRejection>;
@@ -104,7 +105,17 @@ inline MarketOrderResult processMarketOrder(OrderBook& book, ClientId client_id,
         return OrderRejection::StaleOrderId;
     }
 
-    return AcceptedMarketOrder{std::move(*trades), order.quantity};
+    const auto resting_side = order.side == Side::Buy ? Side::Sell : Side::Buy;
+    std::vector<LevelUpdate> level_updates;
+    for (const auto& trade : *trades) {
+        // Matching exhausts each level before advancing, so trades at the same price are consecutive.
+        if (!level_updates.empty() && level_updates.back().price == trade.price) {
+            continue;
+        }
+        level_updates.push_back({resting_side, trade.price, book.levelQuantityAt(resting_side, trade.price)});
+    }
+
+    return AcceptedMarketOrder{std::move(*trades), order.quantity, std::move(level_updates)};
 }
 
 inline CancelOrderResult processCancelOrder(OrderBook& book, const OrderKey& key) {

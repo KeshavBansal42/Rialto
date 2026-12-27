@@ -291,12 +291,15 @@ void sendLimitResult(Clients& clients, const rialto::OrderKey& key, const rialto
 
 void sendMarketResult(Clients& clients, const rialto::OrderKey& key, const rialto::EngineReply& reply,
                       const rialto::AcceptedMarketOrder& result, std::uint64_t& event_sequence) {
-    const auto& [trades, unfilled] = result;
+    const auto& [trades, unfilled, level_updates] = result;
     std::cout << "ACCEPTED client_id=" << key.client_id << " order_id=" << key.order_id
               << " trades=" << trades.size() << '\n';
     sendAcceptedAndFills(clients, key, trades, reply.command_sequence, event_sequence);
     if (unfilled > 0) {
         sendCancelled(clients, key, unfilled, market_remainder_reason, reply.command_sequence, event_sequence);
+    }
+    for (const auto& update : level_updates) {
+        publishLevelUpdate(clients, update, event_sequence);
     }
 }
 

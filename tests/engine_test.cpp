@@ -65,6 +65,12 @@ bool testMarketBuyPartiallyFillsAndLeavesBookEmpty() {
         return false;
     }
 
+    if (accepted->level_updates.size() != 1 || accepted->level_updates.front().side != rialto::Side::Sell ||
+        accepted->level_updates.front().price != 100 || accepted->level_updates.front().aggregate_quantity != 0) {
+        std::cerr << "Expected an ask update of 0 at 100 after the market buy removed the level.\n";
+        return false;
+    }
+
     if (!book.empty() || book.restingOrderCount() != 0) {
         std::cerr << "Expected the book to be empty after the partial market fill.\n";
         return false;
