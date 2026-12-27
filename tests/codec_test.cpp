@@ -327,8 +327,9 @@ bool testDecodeRequest() {
     const auto limit = decodeRequest(golden_buy);
     const auto market = decodeRequest(golden_market_sell);
     const auto cancel = decodeRequest(golden_cancel);
-    if (!limit || !market || !cancel) {
-        std::cerr << "Expected all three client requests to decode.\n";
+    const auto subscribe = decodeRequest(golden_subscribe);
+    if (!limit || !market || !cancel || !subscribe) {
+        std::cerr << "Expected all four client requests to decode.\n";
         return false;
     }
 
@@ -342,7 +343,8 @@ bool testDecodeRequest() {
            expect(market_fields && market_fields->order_id == 1 && market_fields->wire_side == 1 &&
                       market_fields->quantity == 10,
                   "Expected NEW_MARKET with the original order fields.") &&
-           expect(cancel_fields && cancel_fields->order_id == 1, "Expected CANCEL with order ID 1.");
+           expect(cancel_fields && cancel_fields->order_id == 1, "Expected CANCEL with order ID 1.") &&
+           expect(std::holds_alternative<rialto::net::SubscribeFields>(*subscribe), "Expected SUBSCRIBE.");
 }
 
 bool testDecodeRequestRejectsInvalidFrames() {

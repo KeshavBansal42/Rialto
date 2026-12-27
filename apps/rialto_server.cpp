@@ -15,6 +15,7 @@
 #include <optional>
 #include <span>
 #include <thread>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
 #include <variant>
@@ -43,6 +44,9 @@ constexpr auto shutdown_flush_timeout = std::chrono::seconds{2};
 constexpr std::uint16_t market_remainder_reason = 5;
 constexpr std::uint16_t user_cancel_reason = 6;
 constexpr std::size_t reply_limit = 64 * 1024;
+constexpr auto snapshot_marker_bytes = rialto::net::encodeSnapBegin(0).size();
+constexpr auto snapshot_level_bytes = rialto::net::encodeSnapLevel(0, 0, 0).size();
+constexpr auto max_snapshot_levels = (reply_limit - 2 * snapshot_marker_bytes) / snapshot_level_bytes;
 constexpr std::size_t command_queue_capacity = 64;
 constexpr std::size_t reply_queue_capacity = 64;
 
@@ -286,13 +290,58 @@ void logRequest(const rialto::net::Request& payload) {
     } else if (const auto* market = std::get_if<rialto::NewMarketFields>(&payload)) {
         std::cout << "NEW_MARKET order_id=" << market->order_id << " side=" << sideName(market->wire_side)
                   << " quantity=" << market->quantity << '\n';
+    } else if (const auto* cancel = std::get_if<rialto::CancelFields>(&payload)) {
+        std::cout << "CANCEL order_id=" << cancel->order_id << '\n';
     } else {
-        const auto& cancel = std::get<rialto::CancelFields>(payload);
-        std::cout << "CANCEL order_id=" << cancel.order_id << '\n';
+        std::cout << "SUBSCRIBE\n";
     }
 }
 
+rialto::CommandPayload toCommandPayload(const rialto::net::Request& request) {
+    return std::visit([](const auto& fields) -> rialto::CommandPayload {
+        if constexpr (std::is_same_v<std::decay_t<decltype(fields)>, rialto::net::SubscribeFields>) {
+            // The extra level lets the gateway detect a snapshot that cannot fit in its reply buffer.
+            return rialto::SnapshotRequest{max_snapshot_levels + 1};
+        } else {
+            return fields;
+        }
+    }, request);
+}
+
+void sendSnapshot(Clients& clients, rialto::ClientId client_id, const rialto::BookSnapshot& snapshot,
+                  std::uint64_t watermark) {
+    const auto client = clients.by_id.find(client_id);
+    if (client == clients.by_id.end()) {
+        return;
+    }
+
+    const auto level_count = snapshot.bids.size() + snapshot.asks.size();
+    const auto snapshot_bytes = 2 * snapshot_marker_bytes + level_count * snapshot_level_bytes;
+    if (snapshot_bytes > reply_limit - client->second.replies.bytes().size()) {
+        std::cerr << "Disconnecting client " << client_id << " because its snapshot exceeds the reply buffer.\n";
+        clients.by_id.erase(client);
+        return;
+    }
+
+    sendToClient(clients, client_id, rialto::net::encodeSnapBegin(watermark));
+    const auto send_levels = [&](std::span<const rialto::BookLevel> levels, std::uint8_t wire_side) {
+        for (const auto& level : levels) {
+            const auto frame = rialto::net::encodeSnapLevel(wire_side, static_cast<std::uint64_t>(level.price),
+                                                            level.quantity);
+            sendToClient(clients, client_id, frame);
+        }
+    };
+    send_levels(snapshot.bids, 0);
+    send_levels(snapshot.asks, 1);
+    sendToClient(clients, client_id, rialto::net::encodeSnapEnd(watermark));
+}
+
 void sendEngineReply(Clients& clients, const rialto::EngineReply& reply, std::uint64_t& event_sequence) {
+    if (const auto* snapshot = std::get_if<rialto::BookSnapshot>(&reply.result)) {
+        // Replies reach the gateway in command order, after earlier replies have taken their event sequences.
+        sendSnapshot(clients, reply.client_id, *snapshot, event_sequence);
+        return;
+    }
     if (!reply.order_id) {
         return;
     }
@@ -340,7 +389,7 @@ ReceiveStatus receiveRequests(Clients& clients, rialto::BoundedQueue<rialto::Eng
             const rialto::EngineCommand command{
                 .client_id = client_id,
                 .command_sequence = command_sequence + 1,
-                .payload = std::visit([](const auto& fields) -> rialto::CommandPayload { return fields; }, *request),
+                .payload = toCommandPayload(*request),
             };
             if (!commands.tryPush(command)) {
                 if (!connection.read_paused) {

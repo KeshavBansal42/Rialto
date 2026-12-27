@@ -105,5 +105,14 @@ if(BUILD_TESTING)
     add_dependencies(server_stress_test rialto_server)
 
     add_test(NAME server_stress_test COMMAND server_stress_test $<TARGET_FILE:rialto_server>)
-    set_tests_properties(server_shutdown_test server_stress_test PROPERTIES TIMEOUT 15 RESOURCE_LOCK rialto_port_9000)
+
+    add_executable(server_snapshot_test tests/server_snapshot_test.cpp)
+    target_compile_features(server_snapshot_test PRIVATE cxx_std_20)
+    target_include_directories(server_snapshot_test PRIVATE include apps)
+    target_link_libraries(server_snapshot_test PRIVATE Threads::Threads)
+    add_dependencies(server_snapshot_test rialto_server)
+
+    add_test(NAME server_snapshot_test COMMAND server_snapshot_test $<TARGET_FILE:rialto_server>)
+    set_tests_properties(server_shutdown_test server_stress_test server_snapshot_test
+                         PROPERTIES TIMEOUT 15 RESOURCE_LOCK rialto_port_9000)
 endif()

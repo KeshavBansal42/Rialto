@@ -22,7 +22,9 @@ using ::rialto::NewLimitFields;
 using ::rialto::NewMarketFields;
 using ::rialto::CancelFields;
 
-using Request = std::variant<NewLimitFields, NewMarketFields, CancelFields>;
+struct SubscribeFields {};
+
+using Request = std::variant<NewLimitFields, NewMarketFields, CancelFields, SubscribeFields>;
 
 struct AcceptedFields {
     std::uint64_t command_sequence;
@@ -277,6 +279,11 @@ constexpr std::optional<Request> decodeRequest(std::span<const std::uint8_t> byt
         case detail::cancel_type:
             if (const auto order_id = decodeCancel(bytes)) {
                 return Request{CancelFields{.order_id = *order_id}};
+            }
+            break;
+        case detail::subscribe_type:
+            if (decodeSubscribe(bytes)) {
+                return Request{SubscribeFields{}};
             }
             break;
         default:
