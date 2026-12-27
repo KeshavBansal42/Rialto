@@ -267,7 +267,7 @@ void sendAcceptedAndFills(Clients& clients, const rialto::OrderKey& key, std::sp
 
 void sendLimitResult(Clients& clients, const rialto::OrderKey& key, const rialto::EngineReply& reply,
                      const rialto::AcceptedLimitOrder& result, std::uint64_t& event_sequence) {
-    const auto& [trades, resting] = result;
+    const auto& [trades, resting, resting_level_update] = result;
     std::cout << "ACCEPTED client_id=" << key.client_id << " order_id=" << key.order_id
               << " trades=" << trades.size() << '\n';
     if (resting) {
@@ -283,6 +283,9 @@ void sendLimitResult(Clients& clients, const rialto::OrderKey& key, const rialto
         const auto rested = rialto::net::encodeRested(reply.command_sequence, ++event_sequence,
                                                      resting->key.order_id, resting->quantity);
         sendToClient(clients, key.client_id, rested);
+    }
+    if (resting_level_update) {
+        publishLevelUpdate(clients, *resting_level_update, event_sequence);
     }
 }
 

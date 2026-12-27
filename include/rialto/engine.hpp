@@ -18,9 +18,16 @@ enum class OrderRejection : std::uint16_t {
     OrderNotFound = 3,
 };
 
+struct LevelUpdate {
+    Side side;
+    Price price;
+    std::uint64_t aggregate_quantity;
+};
+
 struct AcceptedLimitOrder {
     std::vector<Trade> trades;
     std::optional<LimitOrder> resting;
+    std::optional<LevelUpdate> resting_level_update;
 };
 
 using LimitOrderResult = std::variant<AcceptedLimitOrder, OrderRejection>;
@@ -31,12 +38,6 @@ struct AcceptedMarketOrder {
 };
 
 using MarketOrderResult = std::variant<AcceptedMarketOrder, OrderRejection>;
-
-struct LevelUpdate {
-    Side side;
-    Price price;
-    std::uint64_t aggregate_quantity;
-};
 
 struct AcceptedCancelOrder {
     Quantity cancelled_quantity;
@@ -75,7 +76,16 @@ inline LimitOrderResult processLimitOrder(OrderBook& book, ClientId client_id,
         return OrderRejection::StaleOrderId;
     }
 
-    return AcceptedLimitOrder{std::move(*trades), book.restingOrder(order.key)};
+    const auto resting = book.restingOrder(order.key);
+    std::optional<LevelUpdate> resting_level_update;
+    if (resting) {
+        resting_level_update = LevelUpdate{
+            .side = resting->side,
+            .price = resting->price,
+            .aggregate_quantity = book.levelQuantityAt(resting->side, resting->price),
+        };
+    }
+    return AcceptedLimitOrder{std::move(*trades), resting, resting_level_update};
 }
 
 inline MarketOrderResult processMarketOrder(OrderBook& book, ClientId client_id,
