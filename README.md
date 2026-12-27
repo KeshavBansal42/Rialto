@@ -27,6 +27,16 @@ The client prints the ID assigned to each new order. The server leaves resting o
 
 To see a trade, place `buy 100 10` in one client. Open another interactive client and run `subscribe`, then `market sell 4`. The second client sees the trade and a `LEVEL` update for 6 units at 100. The first client can cancel those 6 units with `cancel 1`.
 
+## Record a session
+
+Start the server with a fresh journal path.
+
+```sh
+./build/rialto_server --journal session.bin
+```
+
+The journal records commands in engine order, including orders the engine rejects. Press Ctrl+C to shut down and flush the journal.
+
 ## Release TCP round-trip baseline
 
 Measured at commit `9f00967` on an AMD Ryzen 7 6800H running Linux x86-64. The client and server used GCC 13.3.0 with CMake's `Release` configuration (`-O3 -DNDEBUG`).

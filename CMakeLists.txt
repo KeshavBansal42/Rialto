@@ -110,6 +110,14 @@ if(BUILD_TESTING)
 
     add_test(NAME server_shutdown_test COMMAND server_shutdown_test $<TARGET_FILE:rialto_server>)
 
+    add_executable(server_journal_test tests/server_journal_test.cpp)
+    target_compile_features(server_journal_test PRIVATE cxx_std_20)
+    target_include_directories(server_journal_test PRIVATE include apps)
+    target_link_libraries(server_journal_test PRIVATE Threads::Threads)
+    add_dependencies(server_journal_test rialto_server)
+
+    add_test(NAME server_journal_test COMMAND server_journal_test $<TARGET_FILE:rialto_server>)
+
     add_executable(server_stress_test tests/server_stress_test.cpp)
     target_compile_features(server_stress_test PRIVATE cxx_std_20)
     target_include_directories(server_stress_test PRIVATE include apps)
@@ -158,7 +166,7 @@ if(BUILD_TESTING)
 
     add_test(NAME interactive_client_test COMMAND interactive_client_test
              $<TARGET_FILE:rialto_server> $<TARGET_FILE:rialto_client>)
-    set_tests_properties(server_shutdown_test server_stress_test server_snapshot_test server_market_level_test
+    set_tests_properties(server_shutdown_test server_journal_test server_stress_test server_snapshot_test server_market_level_test
                          server_limit_level_test server_slow_subscriber_test interactive_client_test
                          PROPERTIES TIMEOUT 15 RESOURCE_LOCK rialto_port_9000)
 endif()

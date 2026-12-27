@@ -25,7 +25,7 @@ namespace rialto::test {
 
 class ServerProcess {
 public:
-    explicit ServerProcess(const char* path, bool capture_stderr = false)
+    explicit ServerProcess(const char* path, bool capture_stderr = false, const char* journal_path = nullptr)
         : output_(std::tmpfile()), errors_(capture_stderr ? std::tmpfile() : nullptr) {
         if (!output_ || (capture_stderr && !errors_)) {
             std::perror("tmpfile");
@@ -46,7 +46,11 @@ public:
                 if (error_fd > STDERR_FILENO) {
                     ::close(error_fd);
                 }
-                ::execl(path, path, static_cast<char*>(nullptr));
+                if (journal_path) {
+                    ::execl(path, path, "--journal", journal_path, static_cast<char*>(nullptr));
+                } else {
+                    ::execl(path, path, static_cast<char*>(nullptr));
+                }
                 std::perror("execl rialto_server");
             } else {
                 std::perror("dup2");
@@ -98,6 +102,10 @@ public:
     }
 
     bool waitForSuccessfulExit() {
+        return waitForExitWithStatus(0);
+    }
+
+    bool waitForExitWithStatus(int code) {
         using namespace std::chrono_literals;
         const auto deadline = std::chrono::steady_clock::now() + 3s;
         while (pid_ > 0 && std::chrono::steady_clock::now() < deadline) {
@@ -106,7 +114,7 @@ public:
                 std::this_thread::sleep_for(10ms);
             }
         }
-        return status_ && WIFEXITED(*status_) && WEXITSTATUS(*status_) == 0;
+        return status_ && WIFEXITED(*status_) && WEXITSTATUS(*status_) == code;
     }
 
 private:

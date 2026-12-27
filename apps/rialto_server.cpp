@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
@@ -14,6 +15,7 @@
 #include <limits>
 #include <optional>
 #include <span>
+#include <string_view>
 #include <thread>
 #include <type_traits>
 #include <unordered_map>
@@ -30,6 +32,7 @@
 #include <unistd.h>
 
 #include "rialto/engine_worker.hpp"
+#include "rialto/journal/writer.hpp"
 #include "rialto/net/codec.hpp"
 #include "rialto/net/event_fd.hpp"
 #include "rialto/net/framing.hpp"
@@ -534,20 +537,27 @@ void stopClientReads(Clients& clients) {
 
 int runGateway(rialto::SocketFd listener, int epoll_fd, int reply_event_fd, int shutdown_fd,
                rialto::BoundedQueue<rialto::EngineCommand>& commands,
-               rialto::BoundedQueue<rialto::EngineReply>& replies) {
+               rialto::BoundedQueue<rialto::EngineReply>& replies,
+               const std::atomic<rialto::EngineWorkerStatus>& worker_status) {
     Clients clients{epoll_fd, {}, {}};
     rialto::ClientId next_client_id = 1;
     std::uint64_t command_sequence = 0;
     std::uint64_t event_sequence = 0;
+    bool worker_failed = false;
     std::optional<std::chrono::steady_clock::time_point> flush_deadline;
+    const auto begin_shutdown = [&] {
+        listener = rialto::SocketFd(-1);
+        commands.close();
+        stopClientReads(clients);
+    };
     while (true) {
         int timeout_ms = -1;
-        if (clients.shutting_down && clients.completed_command_sequence == command_sequence) {
+        if (clients.shutting_down && (worker_failed || clients.completed_command_sequence == command_sequence)) {
             const bool pending_writes = std::ranges::any_of(clients.by_id, [](const auto& client) {
                 return !client.second.replies.bytes().empty();
             });
             if (!pending_writes) {
-                return 0;
+                return worker_failed ? 1 : 0;
             }
 
             const auto now = std::chrono::steady_clock::now();
@@ -588,9 +598,7 @@ int runGateway(rialto::SocketFd listener, int epoll_fd, int reply_event_fd, int 
                 return 1;
             }
             if (!clients.shutting_down) {
-                listener = rialto::SocketFd(-1);
-                commands.close();
-                stopClientReads(clients);
+                begin_shutdown();
             }
             continue;
         }
@@ -598,6 +606,10 @@ int runGateway(rialto::SocketFd listener, int epoll_fd, int reply_event_fd, int 
             if (!rialto::net::readEventFd(reply_event_fd) && errno != EAGAIN) {
                 std::perror("eventfd_read");
                 return 1;
+            }
+            worker_failed = worker_status.load(std::memory_order_acquire) != rialto::EngineWorkerStatus::Completed;
+            if (worker_failed && !clients.shutting_down) {
+                begin_shutdown();
             }
             drainEngineReplies(clients, replies, event_sequence);
             if (!clients.shutting_down) {
@@ -651,7 +663,20 @@ int runGateway(rialto::SocketFd listener, int epoll_fd, int reply_event_fd, int 
 
 } // namespace
 
-int main() {
+int main(int argc, char* argv[]) {
+    constexpr std::string_view usage = "Usage: rialto_server [--journal <path>]\n";
+    if (argc == 2 && std::string_view(argv[1]) == "--help") {
+        std::cout << usage;
+        return 0;
+    }
+    const char* journal_path = nullptr;
+    if (argc == 3 && std::string_view(argv[1]) == "--journal" && argv[2][0] != '\0') {
+        journal_path = argv[2];
+    } else if (argc != 1) {
+        std::cerr << usage;
+        return 1;
+    }
+
     sigset_t shutdown_signals;
     if (::sigemptyset(&shutdown_signals) == -1 || ::sigaddset(&shutdown_signals, SIGINT) == -1) {
         std::perror("sigset");
@@ -693,6 +718,15 @@ int main() {
         return 1;
     }
 
+    std::optional<rialto::journal::JournalWriter> journal_writer;
+    if (journal_path) {
+        journal_writer = rialto::journal::JournalWriter::create(journal_path);
+        if (!journal_writer) {
+            std::cerr << "Could not create journal " << journal_path << ".\n";
+            return 1;
+        }
+    }
+
     constexpr int backlog = 8;
     if (::listen(listener.get(), backlog) == -1) {
         std::perror("listen");
@@ -718,23 +752,35 @@ int main() {
 
     rialto::BoundedQueue<rialto::EngineCommand> commands(command_queue_capacity);
     rialto::BoundedQueue<rialto::EngineReply> replies(reply_queue_capacity);
-    std::thread worker([&commands, &replies, &reply_event] {
-        rialto::runEngineWorker(commands, replies, [&reply_event] {
+    std::atomic worker_status{rialto::EngineWorkerStatus::Completed};
+    std::thread worker([&commands, &replies, &reply_event, &worker_status, writer = std::move(journal_writer)]() mutable {
+        const auto notify_gateway = [&reply_event] {
             if (!rialto::net::signalEventFd(reply_event.get())) {
                 std::perror("eventfd_write");
                 return false;
             }
             return true;
-        });
+        };
+        const auto status = rialto::runEngineWorker(commands, replies, notify_gateway, std::move(writer));
+        if (status != rialto::EngineWorkerStatus::Completed) {
+            worker_status.store(status, std::memory_order_release);
+            notify_gateway();
+        }
     });
 
     std::cout << "Listening on 127.0.0.1:" << port << std::endl;
     const int status = runGateway(std::move(listener), epoll_fd.get(), reply_event.get(), shutdown_event.get(),
-                                  commands, replies);
+                                  commands, replies, worker_status);
     commands.close();
     // Keep making room for replies until the worker has drained accepted commands.
     while (replies.waitPop()) {
     }
     worker.join();
-    return status;
+    const auto result = worker_status.load(std::memory_order_relaxed);
+    if (result == rialto::EngineWorkerStatus::JournalAppendFailed) {
+        std::cerr << "Could not append a command to journal " << journal_path << ".\n";
+    } else if (result == rialto::EngineWorkerStatus::JournalCloseFailed) {
+        std::cerr << "Could not flush and close journal " << journal_path << ".\n";
+    }
+    return result == rialto::EngineWorkerStatus::Completed ? status : 1;
 }
