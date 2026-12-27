@@ -30,6 +30,7 @@ using rialto::net::decodeSnapBegin;
 using rialto::net::decodeSnapEnd;
 using rialto::net::decodeSnapLevel;
 using rialto::net::decodeSubscribe;
+using rialto::net::decodeTrade;
 using rialto::net::encodeAccepted;
 using rialto::net::encodeCancel;
 using rialto::net::encodeCancelled;
@@ -45,6 +46,7 @@ using rialto::net::encodeSnapBegin;
 using rialto::net::encodeSnapEnd;
 using rialto::net::encodeSnapLevel;
 using rialto::net::encodeSubscribe;
+using rialto::net::encodeTrade;
 using rialto::net::FillFields;
 using rialto::net::NewLimitFields;
 using rialto::net::NewMarketFields;
@@ -653,6 +655,35 @@ bool testLevelRemovalRoundTrip() {
                   "Expected LEVEL to preserve the zero quantity that removes the bid at 100.");
 }
 
+bool testTradeRoundTrip() {
+    constexpr std::uint64_t event_sequence = 0x0123456789ABCDEFULL;
+    constexpr std::array<std::uint8_t, 24> expected{
+        0x00, 0x18, 0x01, 0x91,
+        0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x64,
+        0x00, 0x00, 0x00, 0x04,
+    };
+
+    const auto encoded = encodeTrade(event_sequence, 100, 4);
+    const auto decoded = decodeTrade(encoded);
+    return expect(encoded == expected, "Encoded TRADE differs from the expected bytes.") &&
+           expect(decoded && decoded->event_sequence == event_sequence && decoded->price_ticks == 100 &&
+                      decoded->quantity == 4,
+                  "Expected a TRADE for 4 units at 100 with the original event sequence.");
+}
+
+bool testTradeRejectsTruncatedFrames() {
+    const auto encoded = encodeTrade(42, 100, 4);
+    const std::span<const std::uint8_t> bytes{encoded};
+    for (std::size_t size = 0; size < bytes.size(); ++size) {
+        if (decodeTrade(bytes.first(size))) {
+            std::cerr << "Accepted a TRADE prefix of " << size << " bytes.\n";
+            return false;
+        }
+    }
+    return true;
+}
+
 bool testSnapshotMarkerRoundTrips() {
     constexpr std::uint64_t watermark = 0xFEDCBA9876543210ULL;
     constexpr std::array<std::uint8_t, 12> expected_begin{
@@ -737,6 +768,8 @@ int main() {
     const bool rested_malformed_frames_passed = testRestedMalformedFrames();
     const bool level_round_trip_passed = testLevelRoundTrip();
     const bool level_removal_round_trip_passed = testLevelRemovalRoundTrip();
+    const bool trade_round_trip_passed = testTradeRoundTrip();
+    const bool trade_truncated_frames_rejected = testTradeRejectsTruncatedFrames();
     const bool snapshot_marker_round_trips_passed = testSnapshotMarkerRoundTrips();
     const bool snapshot_marker_types_passed = testSnapshotMarkerTypes();
     const bool snapshot_level_round_trip_passed = testSnapLevelRoundTrip();
@@ -753,6 +786,7 @@ int main() {
         !cancelled_golden_frame_passed || !cancelled_malformed_frames_passed ||
         !rested_golden_frame_passed || !rested_malformed_frames_passed ||
         !level_round_trip_passed || !level_removal_round_trip_passed ||
+        !trade_round_trip_passed || !trade_truncated_frames_rejected ||
         !snapshot_marker_round_trips_passed || !snapshot_marker_types_passed ||
         !snapshot_level_round_trip_passed || !snapshot_level_malformed_frames_passed) {
         return 1;

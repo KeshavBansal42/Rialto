@@ -71,6 +71,12 @@ struct LevelFields {
     std::uint64_t aggregate_quantity;
 };
 
+struct TradeFields {
+    std::uint64_t event_sequence;
+    std::uint64_t price_ticks;
+    std::uint32_t quantity;
+};
+
 struct SnapLevelFields {
     std::uint8_t wire_side;
     std::uint64_t price_ticks;
@@ -104,6 +110,8 @@ inline constexpr std::uint16_t rested_frame_size = 32;
 inline constexpr std::uint8_t rested_type = 0x85;
 inline constexpr std::uint16_t level_frame_size = 29;
 inline constexpr std::uint8_t level_type = 0x90;
+inline constexpr std::uint16_t trade_frame_size = 24;
+inline constexpr std::uint8_t trade_type = 0x91;
 inline constexpr std::uint16_t snapshot_marker_frame_size = 12;
 inline constexpr std::uint8_t snap_begin_type = 0x92;
 inline constexpr std::uint16_t snap_level_frame_size = 21;
@@ -491,6 +499,31 @@ constexpr std::optional<LevelFields> decodeLevel(std::span<const std::uint8_t> b
         .wire_side = body[8],
         .price_ticks = detail::readBigEndian(body.subspan(9, 8)),
         .aggregate_quantity = detail::readBigEndian(body.subspan(17, 8)),
+    };
+}
+
+constexpr std::array<std::uint8_t, detail::trade_frame_size> encodeTrade(
+    std::uint64_t event_sequence, std::uint64_t price_ticks, std::uint32_t quantity) noexcept {
+    std::array<std::uint8_t, detail::trade_frame_size> frame{};
+    const auto header = encodeHeader(detail::trade_frame_size, detail::trade_type);
+
+    auto* next_field = std::copy(header.begin(), header.end(), frame.data());
+    next_field = detail::writeBigEndian(next_field, event_sequence, 8);
+    next_field = detail::writeBigEndian(next_field, price_ticks, 8);
+    detail::writeBigEndian(next_field, quantity, 4);
+    return frame;
+}
+
+constexpr std::optional<TradeFields> decodeTrade(std::span<const std::uint8_t> bytes) noexcept {
+    if (!detail::isExactFrame(bytes, detail::trade_frame_size, detail::trade_type)) {
+        return std::nullopt;
+    }
+
+    const auto body = bytes.subspan(detail::header_size);
+    return TradeFields{
+        .event_sequence = detail::readBigEndian(body.subspan(0, 8)),
+        .price_ticks = detail::readBigEndian(body.subspan(8, 8)),
+        .quantity = static_cast<std::uint32_t>(detail::readBigEndian(body.subspan(16, 4))),
     };
 }
 
