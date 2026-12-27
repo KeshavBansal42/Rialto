@@ -48,6 +48,12 @@ if(BUILD_TESTING)
 
     add_test(NAME codec_test COMMAND codec_test)
 
+    add_executable(journal_codec_test tests/journal_codec_test.cpp)
+    target_compile_features(journal_codec_test PRIVATE cxx_std_20)
+    target_include_directories(journal_codec_test PRIVATE include)
+
+    add_test(NAME journal_codec_test COMMAND journal_codec_test)
+
     add_executable(framing_test tests/framing_test.cpp)
     target_compile_features(framing_test PRIVATE cxx_std_20)
     target_include_directories(framing_test PRIVATE include)

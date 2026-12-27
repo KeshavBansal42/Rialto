@@ -8,6 +8,7 @@
 #include <span>
 #include <variant>
 
+#include "rialto/detail/byte_order.hpp"
 #include "rialto/types.hpp"
 
 namespace rialto::net {
@@ -85,6 +86,9 @@ struct SnapLevelFields {
 
 namespace detail {
 
+using ::rialto::detail::readBigEndian;
+using ::rialto::detail::writeBigEndian;
+
 inline constexpr std::size_t header_size = 4;
 inline constexpr std::uint16_t max_frame_size = 256;
 inline constexpr std::uint8_t protocol_version = 1;
@@ -117,23 +121,6 @@ inline constexpr std::uint8_t snap_begin_type = 0x92;
 inline constexpr std::uint16_t snap_level_frame_size = 21;
 inline constexpr std::uint8_t snap_level_type = 0x93;
 inline constexpr std::uint8_t snap_end_type = 0x94;
-
-constexpr std::uint8_t* writeBigEndian(std::uint8_t* output, std::uint64_t value,
-                                       std::size_t byte_count) noexcept {
-    for (std::size_t remaining = byte_count; remaining > 0; --remaining) {
-        output[remaining - 1] = static_cast<std::uint8_t>(value & 0xFF);
-        value >>= 8;
-    }
-    return output + byte_count;
-}
-
-constexpr std::uint64_t readBigEndian(std::span<const std::uint8_t> bytes) noexcept {
-    std::uint64_t value = 0;
-    for (const auto byte : bytes) {
-        value = (value << 8) | byte;
-    }
-    return value;
-}
 
 } // namespace detail
 
