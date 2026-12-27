@@ -73,6 +73,8 @@ inline constexpr std::uint16_t new_market_frame_size = 17;
 inline constexpr std::uint8_t new_market_type = 0x02;
 inline constexpr std::uint16_t cancel_frame_size = 12;
 inline constexpr std::uint8_t cancel_type = 0x03;
+inline constexpr std::uint16_t subscribe_frame_size = 4;
+inline constexpr std::uint8_t subscribe_type = 0x04;
 inline constexpr std::uint16_t hello_frame_size = 12;
 inline constexpr std::uint8_t hello_type = 0x80;
 inline constexpr std::uint16_t accepted_frame_size = 28;
@@ -217,6 +219,14 @@ constexpr std::optional<std::uint64_t> decodeCancel(std::span<const std::uint8_t
     }
 
     return detail::readBigEndian(bytes.subspan(detail::header_size));
+}
+
+constexpr std::array<std::uint8_t, detail::subscribe_frame_size> encodeSubscribe() noexcept {
+    return encodeHeader(detail::subscribe_frame_size, detail::subscribe_type);
+}
+
+constexpr bool decodeSubscribe(std::span<const std::uint8_t> bytes) noexcept {
+    return detail::isExactFrame(bytes, detail::subscribe_frame_size, detail::subscribe_type);
 }
 
 constexpr std::optional<Request> decodeRequest(std::span<const std::uint8_t> bytes) noexcept {

@@ -25,6 +25,7 @@ using rialto::net::decodeNewMarket;
 using rialto::net::decodeRejected;
 using rialto::net::decodeRequest;
 using rialto::net::decodeRested;
+using rialto::net::decodeSubscribe;
 using rialto::net::encodeAccepted;
 using rialto::net::encodeCancel;
 using rialto::net::encodeCancelled;
@@ -35,6 +36,7 @@ using rialto::net::encodeNewLimit;
 using rialto::net::encodeNewMarket;
 using rialto::net::encodeRejected;
 using rialto::net::encodeRested;
+using rialto::net::encodeSubscribe;
 using rialto::net::FillFields;
 using rialto::net::NewLimitFields;
 using rialto::net::NewMarketFields;
@@ -69,6 +71,7 @@ constexpr std::array<std::uint8_t, 12> golden_cancel{
     0x00, 0x0C, 0x01, 0x03,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
 };
+constexpr HeaderBytes golden_subscribe{0x00, 0x04, 0x01, 0x04};
 constexpr std::array<std::uint8_t, 12> golden_hello{
     0x00, 0x0C, 0x01, 0x80,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
@@ -283,6 +286,35 @@ bool testCancelMalformedFrames() {
            expect(!decodeCancel(wrong_length), "Accepted a CANCEL with a declared length of 13.") &&
            expect(!decodeCancel(wrong_version), "Accepted a CANCEL with version 2.") &&
            expect(!decodeCancel(with_trailing_byte), "Accepted an extra byte after a CANCEL frame.");
+}
+
+bool testSubscribeGoldenFrame() {
+    return expect(encodeSubscribe() == golden_subscribe, "Encoded SUBSCRIBE differs from the expected bytes.") &&
+           expect(decodeSubscribe(golden_subscribe), "Expected to decode the four-byte SUBSCRIBE frame.");
+}
+
+bool testSubscribeMalformedFrames() {
+    const std::span<const std::uint8_t> bytes{golden_subscribe};
+    for (std::size_t size = 0; size < bytes.size(); ++size) {
+        if (decodeSubscribe(bytes.first(size))) {
+            std::cerr << "Accepted a SUBSCRIBE prefix of " << size << " bytes.\n";
+            return false;
+        }
+    }
+
+    auto wrong_version = golden_subscribe;
+    wrong_version[2] = 2;
+    auto wrong_type = golden_subscribe;
+    wrong_type[3] = 0x03;
+    auto wrong_length = golden_subscribe;
+    wrong_length[1] = 5;
+    std::array<std::uint8_t, golden_subscribe.size() + 1> with_trailing_byte{};
+    std::copy(golden_subscribe.begin(), golden_subscribe.end(), with_trailing_byte.begin());
+
+    return expect(!decodeSubscribe(with_trailing_byte), "Accepted an extra byte after a SUBSCRIBE frame.") &&
+           expect(!decodeSubscribe(wrong_version), "Accepted a SUBSCRIBE with version 2.") &&
+           expect(!decodeSubscribe(wrong_type), "Accepted a CANCEL type as SUBSCRIBE.") &&
+           expect(!decodeSubscribe(wrong_length), "Accepted a SUBSCRIBE with a declared length of 5.");
 }
 
 bool testDecodeRequest() {
@@ -594,6 +626,8 @@ int main() {
     const bool market_malformed_frames_passed = testNewMarketMalformedFrames();
     const bool cancel_golden_frame_passed = testCancelGoldenFrame();
     const bool cancel_malformed_frames_passed = testCancelMalformedFrames();
+    const bool subscribe_golden_frame_passed = testSubscribeGoldenFrame();
+    const bool subscribe_malformed_frames_passed = testSubscribeMalformedFrames();
     const bool request_decode_passed = testDecodeRequest();
     const bool invalid_requests_rejected = testDecodeRequestRejectsInvalidFrames();
     const bool hello_golden_frame_passed = testHelloGoldenFrame();
@@ -611,6 +645,7 @@ int main() {
     if (!valid_headers_passed || !malformed_headers_passed || !golden_frames_passed ||
         !malformed_frames_passed || !round_trips_passed || !market_golden_frame_passed ||
         !market_malformed_frames_passed || !cancel_golden_frame_passed || !cancel_malformed_frames_passed ||
+        !subscribe_golden_frame_passed || !subscribe_malformed_frames_passed ||
         !request_decode_passed || !invalid_requests_rejected ||
         !hello_golden_frame_passed || !hello_malformed_frames_passed ||
         !accepted_golden_frame_passed || !accepted_malformed_frames_passed ||
