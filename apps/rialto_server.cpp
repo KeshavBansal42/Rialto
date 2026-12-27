@@ -354,8 +354,9 @@ void sendEngineReply(Clients& clients, const rialto::EngineReply& reply, std::ui
     } else if (const auto* market = std::get_if<rialto::AcceptedMarketOrder>(&reply.result)) {
         sendMarketResult(clients, key, reply, *market, event_sequence);
     } else {
-        const auto quantity = std::get<rialto::Quantity>(reply.result);
-        sendCancelled(clients, key, quantity, user_cancel_reason, reply.command_sequence, event_sequence);
+        const auto& cancel = std::get<rialto::AcceptedCancelOrder>(reply.result);
+        sendCancelled(clients, key, cancel.cancelled_quantity, user_cancel_reason, reply.command_sequence,
+                      event_sequence);
     }
 }
 

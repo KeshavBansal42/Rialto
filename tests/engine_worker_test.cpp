@@ -61,8 +61,8 @@ bool testOrderReplies() {
         return false;
     }
 
-    const auto* cancelled_quantity = std::get_if<rialto::Quantity>(&cancel_reply->result);
-    if (!cancelled_quantity || *cancelled_quantity != 10) {
+    const auto* cancelled = std::get_if<rialto::AcceptedCancelOrder>(&cancel_reply->result);
+    if (!cancelled || cancelled->cancelled_quantity != 10) {
         std::cerr << "Expected the worker to cancel all 10 units.\n";
         return false;
     }
@@ -113,8 +113,9 @@ bool testSnapshotBetweenBuyAndCancel() {
         return false;
     }
 
-    const auto* cancelled = std::get_if<rialto::Quantity>(&cancel_reply->result);
-    if (!cancelled || *cancelled != 10 || cancel_reply->resting_order_count != 0 || cancel_reply->best_bid) {
+    const auto* cancelled = std::get_if<rialto::AcceptedCancelOrder>(&cancel_reply->result);
+    if (!cancelled || cancelled->cancelled_quantity != 10 || cancel_reply->resting_order_count != 0 ||
+        cancel_reply->best_bid) {
         std::cerr << "Expected the cancel to remove all 10 units and empty the book.\n";
         return false;
     }

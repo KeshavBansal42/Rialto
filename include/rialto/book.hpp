@@ -224,12 +224,16 @@ namespace rialto
             return best_bid;
         }
 
+        std::uint64_t levelQuantityAt(Side side, Price price) const {
+            const auto quantity_at = [price](const auto& levels) -> std::uint64_t {
+                const auto it = levels.find(price);
+                return it == levels.end() ? 0 : it->second.total_quantity;
+            };
+            return side == Side::Buy ? quantity_at(bids_) : quantity_at(asks_);
+        }
+
         std::uint64_t askQuantityAt(Price price) const {
-            auto it = asks_.find(price);
-
-            if(it == asks_.end()) return 0;
-
-            return (*it).second.total_quantity;
+            return levelQuantityAt(Side::Sell, price);
         }
 
         bool cancelOrder(const OrderKey& key) {

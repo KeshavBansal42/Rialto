@@ -95,8 +95,8 @@ bool testOnlyOwnerCanCancelRestingOrder() {
     }
 
     const auto owner_result = rialto::processCancelOrder(book, owner_key);
-    const auto* cancelled_quantity = std::get_if<rialto::Quantity>(&owner_result);
-    if (!cancelled_quantity || *cancelled_quantity != 10) {
+    const auto* cancelled = std::get_if<rialto::AcceptedCancelOrder>(&owner_result);
+    if (!cancelled || cancelled->cancelled_quantity != 10) {
         std::cerr << "Expected client 1's cancellation to return 10 units.\n";
         return false;
     }
@@ -121,8 +121,8 @@ bool testEngineRestsAndCancelsOrder() {
     }
 
     const auto cancelled = engine.processCancelOrder(key);
-    const auto* quantity = std::get_if<rialto::Quantity>(&cancelled);
-    if (!quantity || *quantity != 10) {
+    const auto* accepted_cancel = std::get_if<rialto::AcceptedCancelOrder>(&cancelled);
+    if (!accepted_cancel || accepted_cancel->cancelled_quantity != 10) {
         std::cerr << "Expected the engine to cancel all 10 resting units.\n";
         return false;
     }
@@ -177,9 +177,40 @@ bool testProcessCommandRestsMatchesAndCancels() {
         .command_sequence = 3,
         .payload = rialto::CancelFields{buyer.order_id},
     });
-    const auto* quantity = std::get_if<rialto::Quantity>(&cancelled);
-    if (!quantity || *quantity != 6 || engine.restingOrderCount() != 0 || !engine.empty()) {
+    const auto* accepted_cancel = std::get_if<rialto::AcceptedCancelOrder>(&cancelled);
+    if (!accepted_cancel || accepted_cancel->cancelled_quantity != 6 ||
+        engine.restingOrderCount() != 0 || !engine.empty()) {
         std::cerr << "Expected client 1's cancel command to remove the last 6 units and empty the book.\n";
+        return false;
+    }
+    return true;
+}
+
+bool testCancelRepliesReportRemainingBidQuantity() {
+    rialto::Engine engine;
+    const auto larger_buy = engine.processCommand({1, 1, rialto::NewLimitFields{1, 0, 100, 6}});
+    const auto smaller_buy = engine.processCommand({1, 2, rialto::NewLimitFields{2, 0, 100, 4}});
+    if (!std::holds_alternative<rialto::AcceptedLimitOrder>(larger_buy) ||
+        !std::holds_alternative<rialto::AcceptedLimitOrder>(smaller_buy) || engine.restingOrderCount() != 2) {
+        std::cerr << "Expected both buys to rest at 100 before cancelling either one.\n";
+        return false;
+    }
+
+    const auto first_reply = rialto::processEngineCommand(engine, {1, 3, rialto::CancelFields{2}});
+    const auto* first_cancel = std::get_if<rialto::AcceptedCancelOrder>(&first_reply.result);
+    if (!first_cancel || first_cancel->cancelled_quantity != 4 ||
+        first_cancel->level_update.side != rialto::Side::Buy || first_cancel->level_update.price != 100 ||
+        first_cancel->level_update.aggregate_quantity != 6) {
+        std::cerr << "Expected cancelling 4 units to report a bid of 6 units at 100.\n";
+        return false;
+    }
+
+    const auto second_reply = rialto::processEngineCommand(engine, {1, 4, rialto::CancelFields{1}});
+    const auto* second_cancel = std::get_if<rialto::AcceptedCancelOrder>(&second_reply.result);
+    if (!second_cancel || second_cancel->cancelled_quantity != 6 ||
+        second_cancel->level_update.side != rialto::Side::Buy || second_cancel->level_update.price != 100 ||
+        second_cancel->level_update.aggregate_quantity != 0 || !engine.empty()) {
+        std::cerr << "Expected cancelling the last 6 units to report a bid of 0 at 100 and empty the book.\n";
         return false;
     }
     return true;
@@ -194,7 +225,8 @@ int main() {
     const bool cancellation_passed = testOnlyOwnerCanCancelRestingOrder();
     const bool engine_passed = testEngineRestsAndCancelsOrder();
     const bool command_passed = testProcessCommandRestsMatchesAndCancels();
+    const bool level_update_passed = testCancelRepliesReportRemainingBidQuantity();
     const bool passed = resting_passed && rejection_passed && market_passed && cancellation_passed &&
-                        engine_passed && command_passed;
+                        engine_passed && command_passed && level_update_passed;
     return passed ? 0 : 1;
 }

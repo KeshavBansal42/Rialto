@@ -32,9 +32,20 @@ struct AcceptedMarketOrder {
 
 using MarketOrderResult = std::variant<AcceptedMarketOrder, OrderRejection>;
 
-using CancelOrderResult = std::variant<Quantity, OrderRejection>;
+struct LevelUpdate {
+    Side side;
+    Price price;
+    std::uint64_t aggregate_quantity;
+};
 
-using EngineCommandResult = std::variant<AcceptedLimitOrder, AcceptedMarketOrder, Quantity,
+struct AcceptedCancelOrder {
+    Quantity cancelled_quantity;
+    LevelUpdate level_update;
+};
+
+using CancelOrderResult = std::variant<AcceptedCancelOrder, OrderRejection>;
+
+using EngineCommandResult = std::variant<AcceptedLimitOrder, AcceptedMarketOrder, AcceptedCancelOrder,
                                          OrderRejection, BookSnapshot>;
 
 struct EngineReply {
@@ -92,7 +103,14 @@ inline CancelOrderResult processCancelOrder(OrderBook& book, const OrderKey& key
         return OrderRejection::OrderNotFound;
     }
 
-    return resting->quantity;
+    return AcceptedCancelOrder{
+        .cancelled_quantity = resting->quantity,
+        .level_update = {
+            .side = resting->side,
+            .price = resting->price,
+            .aggregate_quantity = book.levelQuantityAt(resting->side, resting->price),
+        },
+    };
 }
 
 class Engine {
