@@ -26,7 +26,7 @@ public:
             return false;
         }
         const auto record = encodeCommandRecord(command);
-        return record && writeBytes(*record);
+        return writeBytes(record.bytes());
     }
 
     // Call close to check the result of flushing buffered records.

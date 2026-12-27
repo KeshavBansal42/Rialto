@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -30,12 +31,12 @@ bool testRoundTrip() {
         .payload = rialto::NewLimitFields{.order_id = 7, .wire_side = 0, .price_ticks = 100, .quantity = 10},
     };
     const auto encoded = encodeCommandRecord(command);
-    if (!encoded || *encoded != golden_record) {
+    if (!std::ranges::equal(encoded.bytes(), golden_record)) {
         std::cerr << "Expected the NEW_LIMIT journal record to match the wire layout.\n";
         return false;
     }
 
-    const auto decoded = decodeCommandRecord(*encoded);
+    const auto decoded = decodeCommandRecord(encoded.bytes());
     if (!decoded || decoded->command_sequence != 42 || decoded->client_id != 2) {
         std::cerr << "Expected the journal record to preserve command 42 and client 2.\n";
         return false;
@@ -69,11 +70,26 @@ bool testRejectsInvalidLength() {
     return true;
 }
 
+bool testRejectsSubscriptionWithoutDepth() {
+    constexpr std::array<std::uint8_t, 22> missing_depth{
+        0x00, 0x16,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x2D,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04,
+        0x00, 0x04, 0x01, 0x04,
+    };
+    if (decodeCommandRecord(missing_depth)) {
+        std::cerr << "Expected the decoder to reject a subscription missing its snapshot depth.\n";
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 int main() {
     const bool round_trip_passed = testRoundTrip();
     const bool truncated_record_rejected = testRejectsTruncatedRecord();
     const bool invalid_length_rejected = testRejectsInvalidLength();
-    return round_trip_passed && truncated_record_rejected && invalid_length_rejected ? 0 : 1;
+    const bool missing_depth_rejected = testRejectsSubscriptionWithoutDepth();
+    return round_trip_passed && truncated_record_rejected && invalid_length_rejected && missing_depth_rejected ? 0 : 1;
 }

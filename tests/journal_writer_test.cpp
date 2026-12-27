@@ -5,7 +5,10 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <optional>
+#include <span>
 #include <system_error>
+#include <type_traits>
 #include <variant>
 
 #include "rialto/journal/codec.hpp"
@@ -13,18 +16,74 @@
 
 namespace {
 
-bool testWritesCommandsInOrder(const std::filesystem::path& path) {
-    using rialto::EngineCommand;
-    using rialto::NewLimitFields;
-    using rialto::journal::JournalWriter;
+using rialto::CancelFields;
+using rialto::CommandPayload;
+using rialto::EngineCommand;
+using rialto::NewLimitFields;
+using rialto::NewMarketFields;
+using rialto::SnapshotRequest;
+using rialto::journal::JournalWriter;
 
+std::optional<EngineCommand> readRecord(std::ifstream& file) {
+    std::array<std::uint8_t, rialto::journal::max_record_size> storage{};
+    const std::span<std::uint8_t> buffer{storage};
+    const auto prefix = buffer.first(rialto::journal::record_length_size);
+    if (!file.read(reinterpret_cast<char*>(prefix.data()), static_cast<std::streamsize>(prefix.size()))) {
+        return std::nullopt;
+    }
+    const auto length = rialto::journal::decodeRecordLength(prefix);
+    if (!length) {
+        return std::nullopt;
+    }
+    const auto record = buffer.first(*length);
+    const auto rest = record.subspan(prefix.size());
+    if (!file.read(reinterpret_cast<char*>(rest.data()), static_cast<std::streamsize>(rest.size()))) {
+        return std::nullopt;
+    }
+    return rialto::journal::decodeCommandRecord(record);
+}
+
+bool samePayload(const CommandPayload& actual, const CommandPayload& expected) {
+    return std::visit([&actual](const auto& fields) {
+        using Payload = std::decay_t<decltype(fields)>;
+        const auto* decoded = std::get_if<Payload>(&actual);
+        if (!decoded) {
+            return false;
+        }
+        if constexpr (std::is_same_v<Payload, NewLimitFields>) {
+            return decoded->order_id == fields.order_id && decoded->wire_side == fields.wire_side &&
+                   decoded->price_ticks == fields.price_ticks && decoded->quantity == fields.quantity;
+        } else if constexpr (std::is_same_v<Payload, NewMarketFields>) {
+            return decoded->order_id == fields.order_id && decoded->wire_side == fields.wire_side &&
+                   decoded->quantity == fields.quantity;
+        } else if constexpr (std::is_same_v<Payload, CancelFields>) {
+            return decoded->order_id == fields.order_id;
+        } else {
+            return decoded->depth == fields.depth;
+        }
+    }, expected);
+}
+
+bool testWritesCommandsInOrder(const std::filesystem::path& path) {
     constexpr std::array commands{
         EngineCommand{.client_id = 2, .command_sequence = 42, .payload = NewLimitFields{7, 0, 100, 10}},
-        EngineCommand{.client_id = 3, .command_sequence = 43, .payload = NewLimitFields{8, 1, 101, 5}},
+        EngineCommand{.client_id = 3, .command_sequence = 43, .payload = NewMarketFields{8, 1, 4}},
+        EngineCommand{.client_id = 2, .command_sequence = 44, .payload = CancelFields{7}},
+        EngineCommand{.client_id = 4, .command_sequence = 45, .payload = SnapshotRequest{4097}},
     };
     auto writer = JournalWriter::create(path);
-    if (!writer || !writer->append(commands[0]) || !writer->append(commands[1]) || !writer->close()) {
-        std::cerr << "Could not write and close the two-command journal.\n";
+    if (!writer) {
+        std::cerr << "Could not create the mixed-command journal.\n";
+        return false;
+    }
+    for (const auto& command : commands) {
+        if (!writer->append(command)) {
+            std::cerr << "Could not append command " << command.command_sequence << " to the journal.\n";
+            return false;
+        }
+    }
+    if (!writer->close()) {
+        std::cerr << "Could not close the mixed-command journal.\n";
         return false;
     }
     if (JournalWriter::create(path)) {
@@ -42,27 +101,18 @@ bool testWritesCommandsInOrder(const std::filesystem::path& path) {
     }
 
     for (const auto& command : commands) {
-        rialto::journal::NewLimitRecordBytes bytes{};
-        if (!file.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()))) {
-            std::cerr << "Could not read journal record for command " << command.command_sequence << ".\n";
-            return false;
-        }
-
-        const auto decoded = rialto::journal::decodeCommandRecord(bytes);
+        const auto decoded = readRecord(file);
         if (!decoded || decoded->command_sequence != command.command_sequence || decoded->client_id != command.client_id) {
             std::cerr << "Expected the original sequence and client for command " << command.command_sequence << ".\n";
             return false;
         }
-        const auto* order = std::get_if<NewLimitFields>(&decoded->payload);
-        const auto& expected = std::get<NewLimitFields>(command.payload);
-        if (!order || order->order_id != expected.order_id || order->wire_side != expected.wire_side ||
-            order->price_ticks != expected.price_ticks || order->quantity != expected.quantity) {
-            std::cerr << "Expected all order fields to survive for command " << command.command_sequence << ".\n";
+        if (!samePayload(decoded->payload, command.payload)) {
+            std::cerr << "Expected all payload fields to survive for command " << command.command_sequence << ".\n";
             return false;
         }
     }
     if (file.peek() != std::ifstream::traits_type::eof() || !file.eof() || file.bad()) {
-        std::cerr << "Expected the journal to end after command 43.\n";
+        std::cerr << "Expected the journal to end after command 45.\n";
         return false;
     }
     return true;
