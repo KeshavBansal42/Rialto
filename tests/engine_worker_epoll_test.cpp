@@ -41,7 +41,7 @@ bool expectOneNotification(int epoll_fd, int reply_event_fd) {
 
 bool expectRestedReply(rialto::BoundedQueue<rialto::EngineReply>& replies, rialto::OrderId order_id) {
     const auto reply = replies.tryPop();
-    if (!reply || reply->key != rialto::OrderKey{client_id, order_id} ||
+    if (!reply || reply->client_id != client_id || reply->order_id != order_id ||
         reply->command_sequence != first_sequence + order_id - 1) {
         return false;
     }

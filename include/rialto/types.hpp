@@ -64,7 +64,11 @@ namespace rialto
         OrderId order_id;
     };
 
-    using CommandPayload = std::variant<NewLimitFields, NewMarketFields, CancelFields>;
+    struct SnapshotRequest {
+        std::size_t depth;
+    };
+
+    using CommandPayload = std::variant<NewLimitFields, NewMarketFields, CancelFields, SnapshotRequest>;
 
     struct EngineCommand {
         ClientId client_id;

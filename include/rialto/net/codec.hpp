@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <variant>
 
 #include "rialto/types.hpp"
 
@@ -21,7 +22,7 @@ using ::rialto::NewLimitFields;
 using ::rialto::NewMarketFields;
 using ::rialto::CancelFields;
 
-using Request = ::rialto::CommandPayload;
+using Request = std::variant<NewLimitFields, NewMarketFields, CancelFields>;
 
 struct AcceptedFields {
     std::uint64_t command_sequence;

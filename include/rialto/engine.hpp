@@ -34,10 +34,12 @@ using MarketOrderResult = std::variant<AcceptedMarketOrder, OrderRejection>;
 
 using CancelOrderResult = std::variant<Quantity, OrderRejection>;
 
-using EngineCommandResult = std::variant<AcceptedLimitOrder, AcceptedMarketOrder, Quantity, OrderRejection>;
+using EngineCommandResult = std::variant<AcceptedLimitOrder, AcceptedMarketOrder, Quantity,
+                                         OrderRejection, BookSnapshot>;
 
 struct EngineReply {
-    OrderKey key;
+    ClientId client_id;
+    std::optional<OrderId> order_id;
     std::uint64_t command_sequence;
     EngineCommandResult result;
     std::optional<Price> best_bid;
@@ -106,6 +108,9 @@ public:
         if (const auto* market = std::get_if<NewMarketFields>(&command.payload)) {
             return std::visit(to_command_result, processMarketOrder(command.client_id, *market));
         }
+        if (const auto* snapshot = std::get_if<SnapshotRequest>(&command.payload)) {
+            return book_.snapshot(snapshot->depth);
+        }
 
         const auto& cancel = std::get<CancelFields>(command.payload);
         return std::visit(to_command_result, processCancelOrder({command.client_id, cancel.order_id}));
@@ -140,10 +145,17 @@ private:
 };
 
 inline EngineReply processEngineCommand(Engine& engine, const EngineCommand& command) {
-    const auto order_id = std::visit([](const auto& fields) { return fields.order_id; }, command.payload);
+    const auto order_id = std::visit([](const auto& fields) -> std::optional<OrderId> {
+        if constexpr (requires { fields.order_id; }) {
+            return fields.order_id;
+        } else {
+            return std::nullopt;
+        }
+    }, command.payload);
     auto result = engine.processCommand(command);
     return {
-        .key = {command.client_id, order_id},
+        .client_id = command.client_id,
+        .order_id = order_id,
         .command_sequence = command.command_sequence,
         .result = std::move(result),
         .best_bid = engine.bestBid(),
