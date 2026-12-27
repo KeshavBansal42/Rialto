@@ -25,6 +25,8 @@ using rialto::net::decodeNewMarket;
 using rialto::net::decodeRejected;
 using rialto::net::decodeRequest;
 using rialto::net::decodeRested;
+using rialto::net::decodeSnapBegin;
+using rialto::net::decodeSnapEnd;
 using rialto::net::decodeSubscribe;
 using rialto::net::encodeAccepted;
 using rialto::net::encodeCancel;
@@ -36,6 +38,8 @@ using rialto::net::encodeNewLimit;
 using rialto::net::encodeNewMarket;
 using rialto::net::encodeRejected;
 using rialto::net::encodeRested;
+using rialto::net::encodeSnapBegin;
+using rialto::net::encodeSnapEnd;
 using rialto::net::encodeSubscribe;
 using rialto::net::FillFields;
 using rialto::net::NewLimitFields;
@@ -614,6 +618,28 @@ bool testRestedMalformedFrames() {
            expect(!decodeRested(with_trailing_byte), "Accepted an extra byte after a RESTED frame.");
 }
 
+bool testSnapshotMarkerRoundTrips() {
+    constexpr std::uint64_t watermark = 0xFEDCBA9876543210ULL;
+    constexpr std::array<std::uint8_t, 12> expected_begin{
+        0x00, 0x0C, 0x01, 0x92,
+        0xFE, 0xDC, 0xBA, 0x98, 0x76, 0x54, 0x32, 0x10,
+    };
+    auto expected_end = expected_begin;
+    expected_end[3] = 0x94;
+
+    const auto begin = encodeSnapBegin(watermark);
+    const auto end = encodeSnapEnd(watermark);
+    return expect(begin == expected_begin, "Encoded SNAP_BEGIN differs from the expected bytes.") &&
+           expect(end == expected_end, "Encoded SNAP_END differs from the expected bytes.") &&
+           expect(decodeSnapBegin(begin) == watermark, "SNAP_BEGIN round trip changed the 64-bit watermark.") &&
+           expect(decodeSnapEnd(end) == watermark, "SNAP_END round trip changed the 64-bit watermark.");
+}
+
+bool testSnapshotMarkerTypes() {
+    return expect(!decodeSnapBegin(encodeSnapEnd(42)), "Accepted a SNAP_END frame as SNAP_BEGIN.") &&
+           expect(!decodeSnapEnd(encodeSnapBegin(42)), "Accepted a SNAP_BEGIN frame as SNAP_END.");
+}
+
 } // namespace
 
 int main() {
@@ -642,6 +668,8 @@ int main() {
     const bool cancelled_malformed_frames_passed = testCancelledMalformedFrames();
     const bool rested_golden_frame_passed = testRestedGoldenFrame();
     const bool rested_malformed_frames_passed = testRestedMalformedFrames();
+    const bool snapshot_marker_round_trips_passed = testSnapshotMarkerRoundTrips();
+    const bool snapshot_marker_types_passed = testSnapshotMarkerTypes();
     if (!valid_headers_passed || !malformed_headers_passed || !golden_frames_passed ||
         !malformed_frames_passed || !round_trips_passed || !market_golden_frame_passed ||
         !market_malformed_frames_passed || !cancel_golden_frame_passed || !cancel_malformed_frames_passed ||
@@ -652,7 +680,8 @@ int main() {
         !rejected_golden_frame_passed || !rejected_malformed_frames_passed ||
         !fill_golden_frame_passed || !fill_malformed_frames_passed ||
         !cancelled_golden_frame_passed || !cancelled_malformed_frames_passed ||
-        !rested_golden_frame_passed || !rested_malformed_frames_passed) {
+        !rested_golden_frame_passed || !rested_malformed_frames_passed ||
+        !snapshot_marker_round_trips_passed || !snapshot_marker_types_passed) {
         return 1;
     }
     return 0;

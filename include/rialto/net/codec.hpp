@@ -87,6 +87,9 @@ inline constexpr std::uint16_t cancelled_frame_size = 34;
 inline constexpr std::uint8_t cancelled_type = 0x84;
 inline constexpr std::uint16_t rested_frame_size = 32;
 inline constexpr std::uint8_t rested_type = 0x85;
+inline constexpr std::uint16_t snapshot_marker_frame_size = 12;
+inline constexpr std::uint8_t snap_begin_type = 0x92;
+inline constexpr std::uint8_t snap_end_type = 0x94;
 
 constexpr std::uint8_t* writeBigEndian(std::uint8_t* output, std::uint64_t value,
                                        std::size_t byte_count) noexcept {
@@ -142,6 +145,23 @@ constexpr bool isExactFrame(std::span<const std::uint8_t> bytes, std::uint16_t e
 
     const auto header = decodeHeader(bytes);
     return header && header->total_length == expected_size && header->type == expected_type;
+}
+
+constexpr std::array<std::uint8_t, snapshot_marker_frame_size> encodeSnapshotMarker(
+    std::uint8_t type, std::uint64_t watermark) noexcept {
+    std::array<std::uint8_t, snapshot_marker_frame_size> frame{};
+    const auto header = encodeHeader(snapshot_marker_frame_size, type);
+    auto* body = std::copy(header.begin(), header.end(), frame.data());
+    writeBigEndian(body, watermark, 8);
+    return frame;
+}
+
+constexpr std::optional<std::uint64_t> decodeSnapshotMarker(
+    std::span<const std::uint8_t> bytes, std::uint8_t type) noexcept {
+    if (!isExactFrame(bytes, snapshot_marker_frame_size, type)) {
+        return std::nullopt;
+    }
+    return readBigEndian(bytes.subspan(header_size));
 }
 
 } // namespace detail
@@ -419,6 +439,24 @@ constexpr std::optional<RestedFields> decodeRested(std::span<const std::uint8_t>
         .order_id = detail::readBigEndian(body.subspan(16, 8)),
         .remaining = static_cast<std::uint32_t>(detail::readBigEndian(body.subspan(24, 4))),
     };
+}
+
+constexpr std::array<std::uint8_t, detail::snapshot_marker_frame_size> encodeSnapBegin(
+    std::uint64_t watermark) noexcept {
+    return detail::encodeSnapshotMarker(detail::snap_begin_type, watermark);
+}
+
+constexpr std::optional<std::uint64_t> decodeSnapBegin(std::span<const std::uint8_t> bytes) noexcept {
+    return detail::decodeSnapshotMarker(bytes, detail::snap_begin_type);
+}
+
+constexpr std::array<std::uint8_t, detail::snapshot_marker_frame_size> encodeSnapEnd(
+    std::uint64_t watermark) noexcept {
+    return detail::encodeSnapshotMarker(detail::snap_end_type, watermark);
+}
+
+constexpr std::optional<std::uint64_t> decodeSnapEnd(std::span<const std::uint8_t> bytes) noexcept {
+    return detail::decodeSnapshotMarker(bytes, detail::snap_end_type);
 }
 
 } // namespace rialto::net
