@@ -41,6 +41,20 @@ The host denied `perf stat` access (`perf_event_paranoid=4`). Server CPU time ca
 
 The threaded server took 1.4% longer at the median, used 22.6% more CPU time, and had 13.6 times as many context switches. Both clients saw higher p50 latency. Client 1's p95 fell from 50 to 42 µs, and client 2's p95 was 43 µs on both versions. Both servers ended each trial with an empty book.
 
+## Release TCP benchmark for grouped reply wakeups
+
+Compared the threaded server before the change (`3d0b678`) and after it (`bf451d4`) using the two-client workload and timing methods above. Each measured trial completed 2,000 buy-and-cancel cycles, 1,000 per client. The benchmark used a 100-cycle warmup per client. In the fixed-core pass, the gateway, engine worker, and two clients each ran on a distinct physical core.
+
+Each row shows the medians of three trials per version.
+
+| Run setup | Wall time before → after (ms) | Server CPU time before → after (ms) | Context switches before → after |
+| --- | ---: | ---: | ---: |
+| Old build first | 99.54 → 68.75 | 108.24 → 73.95 | 6,088 → 6,034 |
+| New build first | 67.94 → 101.88 | 71.69 → 109.87 | 6,097 → 6,101 |
+| Fixed CPU cores, alternating order | 66.20 → 95.42 | 70.76 → 101.79 | 6,092 → 6,083 |
+
+The benchmark showed no repeatable speedup. Wall and CPU time moved in opposite directions when the run order changed. Context switches changed by less than 1% in every pass. Every trial ended with an empty book.
+
 ## Reproduce the single-client benchmark
 
 Build and launch the server from the repository root at the revision you want to measure.

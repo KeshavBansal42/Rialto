@@ -2,6 +2,7 @@
 
 #include "types.hpp"
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <list>
 #include <map>
@@ -12,6 +13,18 @@
 
 namespace rialto
 {
+    struct BookLevel {
+        Price price;
+        std::uint64_t quantity;
+
+        bool operator==(const BookLevel&) const = default;
+    };
+
+    struct BookSnapshot {
+        std::vector<BookLevel> bids;
+        std::vector<BookLevel> asks;
+    };
+
     struct OrderBook
     {
     private:
@@ -146,6 +159,22 @@ namespace rialto
 
         std::size_t restingOrderCount() const {
             return order_index_.size();
+        }
+
+        BookSnapshot snapshot(std::size_t depth) const {
+            const auto copy_levels = [depth](const auto& levels) {
+                const auto count = std::min(depth, levels.size());
+                std::vector<BookLevel> result;
+                result.reserve(count);
+
+                auto it = levels.begin();
+                for (std::size_t index = 0; index < count; ++index, ++it) {
+                    result.push_back({it->first, it->second.total_quantity});
+                }
+                return result;
+            };
+
+            return {copy_levels(bids_), copy_levels(asks_)};
         }
 
         bool addOrder(const LimitOrder &order) {

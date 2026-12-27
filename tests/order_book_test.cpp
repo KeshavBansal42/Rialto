@@ -1,6 +1,7 @@
 #include <cstdint>
 #include <iostream>
 #include <limits>
+#include <vector>
 
 #include "rialto/book.hpp"
 #include "rialto/types.hpp"
@@ -345,6 +346,40 @@ bool testMarketOrdersOnEmptyBook() {
     return true;
 }
 
+bool testSnapshotDepthAndQuantities() {
+    rialto::OrderBook book;
+    const rialto::LimitOrder orders[] = {
+        {{1, 1}, rialto::Side::Buy, 99, 2},
+        {{1, 2}, rialto::Side::Buy, 100, 4},
+        {{2, 1}, rialto::Side::Sell, 102, 3},
+        {{2, 2}, rialto::Side::Sell, 101, 5},
+        {{3, 1}, rialto::Side::Buy, 100, 6},
+    };
+    for (const auto& order : orders) {
+        if (!book.addOrder(order)) {
+            std::cerr << "Could not add a resting order for the snapshot test.\n";
+            return false;
+        }
+    }
+
+    const auto two_levels = book.snapshot(2);
+    if (two_levels.bids != std::vector<rialto::BookLevel>{{100, 10}, {99, 2}} ||
+        two_levels.asks != std::vector<rialto::BookLevel>{{101, 5}, {102, 3}}) {
+        std::cerr << "Expected the two best bids and asks in price order with their total quantities.\n";
+        return false;
+    }
+
+    const auto top = book.snapshot(1);
+    if (top.bids != std::vector<rialto::BookLevel>{{100, 10}} ||
+        top.asks != std::vector<rialto::BookLevel>{{101, 5}}) {
+        std::cerr << "Expected depth 1 to show just the best bid and ask.\n";
+        return false;
+    }
+
+    std::cout << "Book snapshot depth and quantity test passed.\n";
+    return true;
+}
+
 bool testWideLevelQuantity() {
     rialto::OrderBook book;
     const auto maximum_quantity = std::numeric_limits<rialto::Quantity>::max();
@@ -355,6 +390,10 @@ bool testWideLevelQuantity() {
     if (!book.addOrder(first_sell) || !book.addOrder(second_sell) ||
         book.askQuantityAt(101) != expected_total) {
         std::cerr << "Expected the ask total to hold two maximum-sized quantities.\n";
+        return false;
+    }
+    if (book.snapshot(1).asks != std::vector<rialto::BookLevel>{{101, expected_total}}) {
+        std::cerr << "Expected the book snapshot to preserve the wide ask quantity.\n";
         return false;
     }
     if (!book.cancelOrder(first_sell.key) || book.askQuantityAt(101) != maximum_quantity) {
@@ -378,10 +417,11 @@ int main() {
     const bool invalid_orders_passed = testInvalidOrdersPreserveBook();
     const bool client_cancellation_passed = testCancellationIsClientScoped();
     const bool empty_market_passed = testMarketOrdersOnEmptyBook();
+    const bool snapshot_passed = testSnapshotDepthAndQuantities();
     const bool wide_quantity_passed = testWideLevelQuantity();
     if (!limit_buy_passed || !fifo_passed || !fill_remainders_passed || !market_remainder_passed ||
         !cancellation_passed || !order_id_history_passed || !invalid_orders_passed ||
-        !client_cancellation_passed || !empty_market_passed || !wide_quantity_passed) {
+        !client_cancellation_passed || !empty_market_passed || !snapshot_passed || !wide_quantity_passed) {
         return 1;
     }
     return 0;
