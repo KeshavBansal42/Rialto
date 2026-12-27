@@ -28,6 +28,7 @@ struct AcceptedLimitOrder {
     std::vector<Trade> trades;
     std::optional<LimitOrder> resting;
     std::optional<LevelUpdate> resting_level_update;
+    std::vector<LevelUpdate> matched_level_updates;
 };
 
 using LimitOrderResult = std::variant<AcceptedLimitOrder, OrderRejection>;
@@ -59,6 +60,20 @@ struct EngineReply {
     std::size_t resting_order_count;
 };
 
+inline std::vector<LevelUpdate> collectMatchedLevelUpdates(const OrderBook& book, Side incoming_side,
+                                                          const std::vector<Trade>& trades) {
+    const auto resting_side = incoming_side == Side::Buy ? Side::Sell : Side::Buy;
+    std::vector<LevelUpdate> level_updates;
+    for (const auto& trade : trades) {
+        // Matching exhausts each level before advancing, so trades at the same price are consecutive.
+        if (!level_updates.empty() && level_updates.back().price == trade.price) {
+            continue;
+        }
+        level_updates.push_back({resting_side, trade.price, book.levelQuantityAt(resting_side, trade.price)});
+    }
+    return level_updates;
+}
+
 inline LimitOrderResult processLimitOrder(OrderBook& book, ClientId client_id,
                                           const NewLimitFields& fields) {
     if (fields.wire_side > 1 || fields.price_ticks == 0 ||
@@ -86,7 +101,8 @@ inline LimitOrderResult processLimitOrder(OrderBook& book, ClientId client_id,
             .aggregate_quantity = book.levelQuantityAt(resting->side, resting->price),
         };
     }
-    return AcceptedLimitOrder{std::move(*trades), resting, resting_level_update};
+    auto matched_level_updates = collectMatchedLevelUpdates(book, order.side, *trades);
+    return AcceptedLimitOrder{std::move(*trades), resting, resting_level_update, std::move(matched_level_updates)};
 }
 
 inline MarketOrderResult processMarketOrder(OrderBook& book, ClientId client_id,
@@ -105,16 +121,7 @@ inline MarketOrderResult processMarketOrder(OrderBook& book, ClientId client_id,
         return OrderRejection::StaleOrderId;
     }
 
-    const auto resting_side = order.side == Side::Buy ? Side::Sell : Side::Buy;
-    std::vector<LevelUpdate> level_updates;
-    for (const auto& trade : *trades) {
-        // Matching exhausts each level before advancing, so trades at the same price are consecutive.
-        if (!level_updates.empty() && level_updates.back().price == trade.price) {
-            continue;
-        }
-        level_updates.push_back({resting_side, trade.price, book.levelQuantityAt(resting_side, trade.price)});
-    }
-
+    auto level_updates = collectMatchedLevelUpdates(book, order.side, *trades);
     return AcceptedMarketOrder{std::move(*trades), order.quantity, std::move(level_updates)};
 }
 
