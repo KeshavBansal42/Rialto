@@ -2,7 +2,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
+#include <stdexcept>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -17,6 +19,23 @@ enum class OrderRejection : std::uint16_t {
     StaleOrderId = 2,
     OrderNotFound = 3,
     CapacityReached = 4,
+};
+
+class PriceBounds {
+public:
+    constexpr PriceBounds() = default;
+
+    constexpr PriceBounds(Price minimum, Price maximum) : minimum_(minimum), maximum_(maximum) {
+        if (minimum <= 0 || maximum < minimum) {
+            throw std::invalid_argument("Price bounds require 0 < minimum <= maximum.");
+        }
+    }
+
+    constexpr bool contains(Price price) const noexcept { return minimum_ <= price && price <= maximum_; }
+
+private:
+    Price minimum_ = 1;
+    Price maximum_ = std::numeric_limits<Price>::max();
 };
 
 struct LevelUpdate {
@@ -87,9 +106,13 @@ inline std::vector<LevelUpdate> collectMatchedLevelUpdates(const OrderBook& book
 
 inline LimitOrderResult processLimitOrder(OrderBook& book, ClientId client_id,
                                           const NewLimitFields& fields,
-                                          std::optional<std::size_t> resting_order_limit = std::nullopt) {
-    if (fields.wire_side > 1 || fields.price_ticks == 0 ||
-        !std::in_range<Price>(fields.price_ticks) || fields.quantity == 0) {
+                                          std::optional<std::size_t> resting_order_limit = std::nullopt,
+                                          PriceBounds price_bounds = {}) {
+    if (fields.wire_side > 1 || !std::in_range<Price>(fields.price_ticks) || fields.quantity == 0) {
+        return OrderRejection::InvalidOrder;
+    }
+    const auto price = static_cast<Price>(fields.price_ticks);
+    if (!price_bounds.contains(price)) {
         return OrderRejection::InvalidOrder;
     }
 
@@ -101,7 +124,7 @@ inline LimitOrderResult processLimitOrder(OrderBook& book, ClientId client_id,
     LimitOrder order{
         .key = key,
         .side = fields.wire_side == 0 ? Side::Buy : Side::Sell,
-        .price = static_cast<Price>(fields.price_ticks),
+        .price = price,
         .quantity = fields.quantity,
     };
     auto trades = book.matchLimitOrder(order);
@@ -162,7 +185,10 @@ class Engine {
 public:
     Engine() = default;
 
-    explicit Engine(std::optional<std::size_t> resting_order_limit) : resting_order_limit_(resting_order_limit) {}
+    explicit Engine(PriceBounds price_bounds) : Engine(std::nullopt, price_bounds) {}
+
+    explicit Engine(std::optional<std::size_t> resting_order_limit, PriceBounds price_bounds = {})
+        : resting_order_limit_(resting_order_limit), price_bounds_(price_bounds) {}
 
     EngineCommandResult processCommand(const EngineCommand& command) {
         const auto to_command_result = [](auto&& result) -> EngineCommandResult {
@@ -184,7 +210,7 @@ public:
     }
 
     LimitOrderResult processLimitOrder(ClientId client_id, const NewLimitFields& fields) {
-        return rialto::processLimitOrder(book_, client_id, fields, resting_order_limit_);
+        return rialto::processLimitOrder(book_, client_id, fields, resting_order_limit_, price_bounds_);
     }
 
     MarketOrderResult processMarketOrder(ClientId client_id, const NewMarketFields& fields) {
@@ -214,6 +240,7 @@ public:
 private:
     OrderBook book_;
     std::optional<std::size_t> resting_order_limit_;
+    PriceBounds price_bounds_;
 };
 
 inline EngineReply processEngineCommand(Engine& engine, const EngineCommand& command) {

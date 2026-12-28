@@ -1,3 +1,4 @@
+#include <array>
 #include <cstdint>
 #include <iostream>
 #include <variant>
@@ -37,6 +38,44 @@ bool testZeroQuantityBuyIsRejected() {
     }
     if (!book.empty() || book.restingOrderCount() != 0) {
         std::cerr << "Expected the book to remain empty after rejection.\n";
+        return false;
+    }
+    return true;
+}
+
+bool testLimitPriceBoundsAllowRetryAfterRejection() {
+    rialto::Engine engine{rialto::PriceBounds{100, 200}};
+    const auto low = engine.processCommand({1, 1, rialto::NewLimitFields{1, 0, 100, 10}});
+    const auto high = engine.processCommand({1, 2, rialto::NewLimitFields{2, 0, 200, 5}});
+    const rialto::BookSnapshot before_rejections{{{200, 5}, {100, 10}}, {}};
+    if (!std::holds_alternative<rialto::AcceptedLimitOrder>(low) ||
+        !std::holds_alternative<rialto::AcceptedLimitOrder>(high) ||
+        engine.restingOrderCount() != 2 || engine.snapshot(3) != before_rejections) {
+        std::cerr << "Expected buys at both price bounds to rest.\n";
+        return false;
+    }
+
+    constexpr std::array invalid_buys{
+        rialto::EngineCommand{1, 3, rialto::NewLimitFields{3, 0, 99, 7}},
+        rialto::EngineCommand{1, 4, rialto::NewLimitFields{4, 0, 201, 7}},
+    };
+    for (const auto& command : invalid_buys) {
+        const auto result = engine.processCommand(command);
+        const auto* reason = std::get_if<rialto::OrderRejection>(&result);
+        if (!reason || static_cast<std::uint16_t>(*reason) != 1 ||
+            engine.restingOrderCount() != 2 || engine.snapshot(3) != before_rejections) {
+            std::cerr << "Expected the out-of-range buy to get reason 1 and leave the book as it was.\n";
+            return false;
+        }
+    }
+
+    const auto retried = engine.processCommand({1, 5, rialto::NewLimitFields{3, 0, 150, 7}});
+    const auto* accepted = std::get_if<rialto::AcceptedLimitOrder>(&retried);
+    constexpr rialto::LimitOrder expected_order{{1, 3}, rialto::Side::Buy, 150, 7};
+    const rialto::BookSnapshot expected_book{{{200, 5}, {150, 7}, {100, 10}}, {}};
+    if (!accepted || accepted->resting != expected_order || engine.restingOrderCount() != 3 ||
+        engine.snapshot(3) != expected_book) {
+        std::cerr << "Expected the retry with order ID 3 to rest at 150.\n";
         return false;
     }
     return true;
@@ -292,6 +331,7 @@ bool testFullBookRejectsLimitBeforeMatching() {
 int main() {
     const bool resting_passed = testLimitBuyRestsOnEmptyBook();
     const bool rejection_passed = testZeroQuantityBuyIsRejected();
+    const bool price_bounds_passed = testLimitPriceBoundsAllowRetryAfterRejection();
     const bool market_passed = testMarketBuyPartiallyFillsAndLeavesBookEmpty();
     const bool cancellation_passed = testOnlyOwnerCanCancelRestingOrder();
     const bool engine_passed = testEngineRestsAndCancelsOrder();
@@ -299,7 +339,7 @@ int main() {
     const bool level_update_passed = testCancelRepliesReportRemainingBidQuantity();
     const bool capacity_passed = testCapacityRejectionAllowsRetryAfterCancel();
     const bool market_at_capacity_passed = testFullBookRejectsLimitBeforeMatching();
-    const bool passed = resting_passed && rejection_passed && market_passed && cancellation_passed &&
+    const bool passed = resting_passed && rejection_passed && price_bounds_passed && market_passed && cancellation_passed &&
                         engine_passed && command_passed && level_update_passed && capacity_passed &&
                         market_at_capacity_passed;
     return passed ? 0 : 1;
