@@ -2,9 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <limits>
 #include <optional>
-#include <stdexcept>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -19,23 +17,6 @@ enum class OrderRejection : std::uint16_t {
     StaleOrderId = 2,
     OrderNotFound = 3,
     CapacityReached = 4,
-};
-
-class PriceBounds {
-public:
-    constexpr PriceBounds() = default;
-
-    constexpr PriceBounds(Price minimum, Price maximum) : minimum_(minimum), maximum_(maximum) {
-        if (minimum <= 0 || maximum < minimum) {
-            throw std::invalid_argument("Price bounds require 0 < minimum <= maximum.");
-        }
-    }
-
-    constexpr bool contains(Price price) const noexcept { return minimum_ <= price && price <= maximum_; }
-
-private:
-    Price minimum_ = 1;
-    Price maximum_ = std::numeric_limits<Price>::max();
 };
 
 struct LevelUpdate {

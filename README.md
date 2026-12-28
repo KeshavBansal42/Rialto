@@ -45,6 +45,14 @@ To limit the whole book to two resting orders, start the server with a fresh pat
 
 At capacity, new limit orders receive rejection reason 4. Version 2 journals store the configured limit so replay can apply the same rule. Replay reads version 1 journals with unlimited capacity.
 
+Set inclusive limit-order prices in ticks with `--min-price` and `--max-price`.
+
+```sh
+./build/rialto_server --journal bounded-session.bin --min-price 100 --max-price 200
+```
+
+Out-of-range limit orders receive rejection reason 1 and can be retried with the same ID. Each flag is optional. The defaults are 1 tick and the largest signed 64-bit price. Version 3 journals store custom price bounds and any configured capacity. Replay uses the default price bounds for version 1 and 2 journals.
+
 Replay the saved journal to print the last command and final bid and ask levels.
 
 ```sh

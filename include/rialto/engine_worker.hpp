@@ -25,9 +25,11 @@ template <typename NotifyReply>
 EngineWorkerStatus runEngineWorker(BoundedQueue<EngineCommand>& commands, BoundedQueue<EngineReply>& replies,
                                    NotifyReply notify_reply,
                                    std::optional<journal::JournalWriter> journal_writer = std::nullopt,
-                                   std::optional<std::size_t> resting_order_limit = std::nullopt) {
-    // A journaled run uses the limit stored in its header.
-    Engine engine(journal_writer ? journal_writer->restingOrderLimit() : resting_order_limit);
+                                   std::optional<std::size_t> resting_order_limit = std::nullopt,
+                                   PriceBounds price_bounds = {}) {
+    // A journaled run uses the settings stored in its header.
+    Engine engine(journal_writer ? journal_writer->restingOrderLimit() : resting_order_limit,
+                  journal_writer ? journal_writer->priceBounds() : price_bounds);
     auto status = EngineWorkerStatus::Completed;
     while (const auto command = commands.waitPop()) {
         if (journal_writer && !journal_writer->append(*command)) {

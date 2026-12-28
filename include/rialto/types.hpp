@@ -3,11 +3,37 @@
 #include <cstdint>
 #include <cstddef>
 #include <functional>
+#include <limits>
+#include <stdexcept>
 #include <variant>
 
 namespace rialto
 {
     using Price = std::int64_t;
+
+    class PriceBounds {
+    public:
+        constexpr PriceBounds() = default;
+
+        constexpr PriceBounds(Price minimum, Price maximum) : minimum_(minimum), maximum_(maximum) {
+            if (!valid(minimum, maximum)) {
+                throw std::invalid_argument("Price bounds require 0 < minimum <= maximum.");
+            }
+        }
+
+        static constexpr bool valid(Price minimum, Price maximum) noexcept {
+            return minimum > 0 && minimum <= maximum;
+        }
+
+        constexpr Price minimum() const noexcept { return minimum_; }
+        constexpr Price maximum() const noexcept { return maximum_; }
+        constexpr bool contains(Price price) const noexcept { return minimum_ <= price && price <= maximum_; }
+        constexpr bool operator==(const PriceBounds&) const = default;
+
+    private:
+        Price minimum_ = 1;
+        Price maximum_ = std::numeric_limits<Price>::max();
+    };
 
     using Quantity = std::uint32_t;
 

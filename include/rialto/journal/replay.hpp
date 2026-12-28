@@ -29,7 +29,7 @@ struct JournalReplayResult {
 [[nodiscard]] inline JournalReplayResult replayJournal(const std::filesystem::path& path,
                                                       const std::function<void(const EngineReply&)>& on_reply = {}) {
     JournalReader reader(path);
-    Engine engine(reader.restingOrderLimit());
+    Engine engine(reader.restingOrderLimit(), reader.priceBounds());
     std::optional<std::uint64_t> last_sequence;
 
     for (;;) {

@@ -166,6 +166,74 @@ bool testServerReplaysCapacityLimit(const char* server_path, const std::filesyst
     return true;
 }
 
+bool testServerReplaysPriceBounds(const char* server_path, const std::filesystem::path& journal_path) {
+    using namespace rialto::net;
+    using rialto::test::expectBytes;
+    rialto::test::ServerProcess server(server_path, /*capture_stderr=*/true,
+                                      {"--min-price", "100", "--max-price", "200", "--max-resting-orders", "3",
+                                       "--journal", journal_path.c_str()});
+    if (!server.waitForStartup()) {
+        std::cerr << "Expected the server with price bounds 100 to 200 to start.\n" << server.readErrors();
+        return false;
+    }
+    const auto client = rialto::test::connectClient();
+    const int fd = client.get();
+    if (fd == -1 || !expectBytes(fd, encodeHello(1)) ||
+        !sendAll(fd, encodeNewLimit(1, 0, 100, 10)) || !expectBytes(fd, encodeAccepted(1, 1, 1)) ||
+        !expectBytes(fd, encodeRested(1, 2, 1, 10)) ||
+        !sendAll(fd, encodeNewLimit(2, 0, 200, 5)) || !expectBytes(fd, encodeAccepted(2, 4, 2)) ||
+        !expectBytes(fd, encodeRested(2, 5, 2, 5))) {
+        std::cerr << "Expected both buys at the price bounds to rest.\n";
+        return false;
+    }
+    if (!sendAll(fd, encodeNewLimit(3, 0, 99, 7)) || !expectBytes(fd, encodeRejected(3, 7, 3, 1)) ||
+        !sendAll(fd, encodeNewLimit(4, 0, 201, 7)) || !expectBytes(fd, encodeRejected(4, 8, 4, 1)) ||
+        !sendAll(fd, encodeSubscribe()) || !expectBytes(fd, encodeSnapBegin(8)) ||
+        !expectBytes(fd, encodeSnapLevel(0, 200, 5)) || !expectBytes(fd, encodeSnapLevel(0, 100, 10)) ||
+        !expectBytes(fd, encodeSnapEnd(8))) {
+        std::cerr << "Expected both out-of-range buys to get reason 1 and leave only the original bids.\n";
+        return false;
+    }
+    if (!sendAll(fd, encodeNewLimit(3, 0, 150, 7)) || !expectBytes(fd, encodeAccepted(6, 9, 3)) ||
+        !expectBytes(fd, encodeRested(6, 10, 3, 7)) || !expectBytes(fd, encodeLevel(11, 0, 150, 7)) ||
+        !sendAll(fd, encodeNewLimit(5, 0, 160, 1)) || !expectBytes(fd, encodeRejected(7, 12, 5, 4))) {
+        std::cerr << "Expected the retry at 150 to fill the last resting order slot.\n";
+        return false;
+    }
+    if (!server.interrupt() || !rialto::test::expectEof(fd) || !server.waitForSuccessfulExit()) {
+        std::cerr << "Expected SIGINT to stop the server and flush the price bounds journal.\n" << server.readErrors();
+        return false;
+    }
+
+    std::vector<rialto::EngineReply> replies;
+    const auto replayed = rialto::journal::replayJournal(journal_path, [&](const rialto::EngineReply& reply) {
+        replies.push_back(reply);
+    });
+    const rialto::BookSnapshot before_retry{{{200, 5}, {100, 10}}, {}};
+    const rialto::BookSnapshot expected_book{{{200, 5}, {150, 7}, {100, 10}}, {}};
+    if (replayed.status != rialto::journal::JournalReplayStatus::Complete || replayed.last_command_sequence != 7 ||
+        replies.size() != 7 || replayed.book != expected_book) {
+        std::cerr << "Expected replay to produce all seven replies and the same three resting bids.\n";
+        return false;
+    }
+    constexpr rialto::EngineCommandResult invalid_order{rialto::OrderRejection::InvalidOrder};
+    constexpr rialto::EngineCommandResult capacity_reached{rialto::OrderRejection::CapacityReached};
+    if (replies[2].command_sequence != 3 || replies[2].order_id != 3 || replies[2].result != invalid_order ||
+        replies[3].command_sequence != 4 || replies[3].order_id != 4 || replies[3].result != invalid_order ||
+        replies[4].result != rialto::EngineCommandResult{before_retry} ||
+        replies[6].order_id != 5 || replies[6].result != capacity_reached) {
+        std::cerr << "Expected replay to reproduce the price rejections, unchanged snapshot, and capacity rejection.\n";
+        return false;
+    }
+    const auto* retried = std::get_if<rialto::AcceptedLimitOrder>(&replies[5].result);
+    constexpr rialto::LimitOrder expected_retry{{1, 3}, rialto::Side::Buy, 150, 7};
+    if (!retried || retried->resting != expected_retry) {
+        std::cerr << "Expected replay to rest order 3 at 150.\n";
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -180,5 +248,8 @@ int main(int argc, char* argv[]) {
     const bool capacity_passed = rialto::test::withTemporaryJournalPath([&](const std::filesystem::path& path) {
         return testServerReplaysCapacityLimit(argv[1], path);
     });
-    return journal_passed && capacity_passed ? 0 : 1;
+    const bool price_bounds_passed = rialto::test::withTemporaryJournalPath([&](const std::filesystem::path& path) {
+        return testServerReplaysPriceBounds(argv[1], path);
+    });
+    return journal_passed && capacity_passed && price_bounds_passed ? 0 : 1;
 }

@@ -666,13 +666,16 @@ int runGateway(rialto::SocketFd listener, int epoll_fd, int reply_event_fd, int 
 } // namespace
 
 int main(int argc, char* argv[]) {
-    constexpr std::string_view usage = "Usage: rialto_server [--journal <path>] [--max-resting-orders <count>]\n";
+    constexpr std::string_view usage = "Usage: rialto_server [--journal <path>] [--max-resting-orders <count>] "
+                                       "[--min-price <ticks>] [--max-price <ticks>]\n";
     if (argc == 2 && std::string_view(argv[1]) == "--help") {
         std::cout << usage;
         return 0;
     }
     const char* journal_path = nullptr;
     std::optional<std::size_t> resting_order_limit;
+    std::optional<rialto::Price> min_price;
+    std::optional<rialto::Price> max_price;
     for (int index = 1; index < argc; index += 2) {
         if (index + 1 == argc) {
             std::cerr << usage;
@@ -691,11 +694,29 @@ int main(int argc, char* argv[]) {
                 return 1;
             }
             resting_order_limit = limit;
+        } else if ((option == "--min-price" && !min_price) || (option == "--max-price" && !max_price)) {
+            rialto::Price price = 0;
+            const auto* end = value.data() + value.size();
+            const auto parsed = std::from_chars(value.data(), end, price);
+            if (parsed.ec != std::errc{} || parsed.ptr != end || price <= 0) {
+                std::cerr << option << " requires a positive integer price in ticks.\n";
+                return 1;
+            }
+            auto& bound = option == "--min-price" ? min_price : max_price;
+            bound = price;
         } else {
             std::cerr << usage;
             return 1;
         }
     }
+    constexpr rialto::PriceBounds default_bounds;
+    const auto minimum = min_price.value_or(default_bounds.minimum());
+    const auto maximum = max_price.value_or(default_bounds.maximum());
+    if (!rialto::PriceBounds::valid(minimum, maximum)) {
+        std::cerr << "--min-price must be less than or equal to --max-price.\n";
+        return 1;
+    }
+    const rialto::PriceBounds price_bounds{minimum, maximum};
 
     sigset_t shutdown_signals;
     if (::sigemptyset(&shutdown_signals) == -1 || ::sigaddset(&shutdown_signals, SIGINT) == -1) {
@@ -740,7 +761,7 @@ int main(int argc, char* argv[]) {
 
     std::optional<rialto::journal::JournalWriter> journal_writer;
     if (journal_path) {
-        journal_writer = rialto::journal::JournalWriter::create(journal_path, resting_order_limit);
+        journal_writer = rialto::journal::JournalWriter::create(journal_path, resting_order_limit, price_bounds);
         if (!journal_writer) {
             std::cerr << "Could not create journal " << journal_path << ".\n";
             return 1;
@@ -774,7 +795,7 @@ int main(int argc, char* argv[]) {
     rialto::BoundedQueue<rialto::EngineReply> replies(reply_queue_capacity);
     std::atomic worker_status{rialto::EngineWorkerStatus::Completed};
     std::thread worker([&commands, &replies, &reply_event, &worker_status,
-                        writer = std::move(journal_writer), resting_order_limit]() mutable {
+                        writer = std::move(journal_writer), resting_order_limit, price_bounds]() mutable {
         const auto notify_gateway = [&reply_event] {
             if (!rialto::net::signalEventFd(reply_event.get())) {
                 std::perror("eventfd_write");
@@ -783,7 +804,7 @@ int main(int argc, char* argv[]) {
             return true;
         };
         const auto status = rialto::runEngineWorker(commands, replies, notify_gateway, std::move(writer),
-                                                    resting_order_limit);
+                                                    resting_order_limit, price_bounds);
         if (status != rialto::EngineWorkerStatus::Completed) {
             worker_status.store(status, std::memory_order_release);
             notify_gateway();

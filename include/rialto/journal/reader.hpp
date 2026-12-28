@@ -43,6 +43,10 @@ public:
         if (header == file_header_v1) {
             return;
         }
+        if (header == file_header_v3) {
+            readV3Settings();
+            return;
+        }
         if (header != file_header_v2) {
             terminal_status_ = JournalReadStatus::InvalidHeader;
             return;
@@ -62,6 +66,7 @@ public:
     }
 
     std::optional<std::size_t> restingOrderLimit() const noexcept { return resting_order_limit_; }
+    PriceBounds priceBounds() const noexcept { return price_bounds_; }
 
     [[nodiscard]] JournalReadResult readNext() {
         if (terminal_status_) {
@@ -95,6 +100,30 @@ public:
     }
 
 private:
+    void readV3Settings() {
+        std::array<std::uint8_t, v3_settings_size> storage{};
+        if (!readBytes(storage)) {
+            terminal_status_ = reachedEnd() ? JournalReadStatus::InvalidHeader : JournalReadStatus::IoError;
+            return;
+        }
+        const std::span bytes{storage};
+        const auto has_capacity = bytes.front();
+        const auto capacity = detail::readBigEndian(bytes.subspan(1, resting_order_limit_size));
+        const auto bounds = bytes.subspan(1 + resting_order_limit_size);
+        const auto minimum = detail::readBigEndian(bounds.first(price_bound_size));
+        const auto maximum = detail::readBigEndian(bounds.last(price_bound_size));
+        if (has_capacity > 1 || (!has_capacity && capacity != 0) || !std::in_range<std::size_t>(capacity) ||
+            !std::in_range<Price>(minimum) || !std::in_range<Price>(maximum) ||
+            !PriceBounds::valid(static_cast<Price>(minimum), static_cast<Price>(maximum))) {
+            terminal_status_ = JournalReadStatus::InvalidHeader;
+            return;
+        }
+        if (has_capacity) {
+            resting_order_limit_ = static_cast<std::size_t>(capacity);
+        }
+        price_bounds_ = PriceBounds{static_cast<Price>(minimum), static_cast<Price>(maximum)};
+    }
+
     bool readBytes(std::span<std::uint8_t> bytes) {
         return static_cast<bool>(file_.read(reinterpret_cast<char*>(bytes.data()),
                                             static_cast<std::streamsize>(bytes.size())));
@@ -110,6 +139,7 @@ private:
     std::ifstream file_;
     std::optional<JournalReadStatus> terminal_status_;
     std::optional<std::size_t> resting_order_limit_;
+    PriceBounds price_bounds_;
 };
 
 } // namespace rialto::journal

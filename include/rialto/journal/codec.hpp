@@ -19,7 +19,11 @@ namespace rialto::journal {
 // Six magic bytes followed by the big-endian version. V2 adds a big-endian resting-order limit.
 inline constexpr std::array<std::uint8_t, 8> file_header_v1{'R', 'I', 'A', 'L', 'T', 'O', 0x00, 0x01};
 inline constexpr std::array<std::uint8_t, 8> file_header_v2{'R', 'I', 'A', 'L', 'T', 'O', 0x00, 0x02};
+inline constexpr std::array<std::uint8_t, 8> file_header_v3{'R', 'I', 'A', 'L', 'T', 'O', 0x00, 0x03};
 inline constexpr std::size_t resting_order_limit_size = 8;
+// V3 uses one capacity-present byte and three big-endian fields: capacity, minimum, maximum.
+inline constexpr std::size_t price_bound_size = 8;
+inline constexpr std::size_t v3_settings_size = 1 + resting_order_limit_size + 2 * price_bound_size;
 
 // Big-endian total length (2 bytes), command sequence (8), client ID (8), then the v1 request frame.
 // A SUBSCRIBE record also has an 8-byte big-endian snapshot depth after its frame.
