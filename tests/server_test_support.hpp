@@ -7,10 +7,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <initializer_list>
 #include <optional>
 #include <span>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -25,12 +27,19 @@ namespace rialto::test {
 
 class ServerProcess {
 public:
-    explicit ServerProcess(const char* path, bool capture_stderr = false, const char* journal_path = nullptr)
+    explicit ServerProcess(const char* path, bool capture_stderr = false,
+                           std::initializer_list<const char*> arguments = {})
         : output_(std::tmpfile()), errors_(capture_stderr ? std::tmpfile() : nullptr) {
         if (!output_ || (capture_stderr && !errors_)) {
             std::perror("tmpfile");
             return;
         }
+
+        std::vector<char*> argv{const_cast<char*>(path)};
+        for (const auto* argument : arguments) {
+            argv.push_back(const_cast<char*>(argument));
+        }
+        argv.push_back(nullptr);
 
         pid_ = ::fork();
         if (pid_ == -1) {
@@ -46,12 +55,8 @@ public:
                 if (error_fd > STDERR_FILENO) {
                     ::close(error_fd);
                 }
-                if (journal_path) {
-                    ::execl(path, path, "--journal", journal_path, static_cast<char*>(nullptr));
-                } else {
-                    ::execl(path, path, static_cast<char*>(nullptr));
-                }
-                std::perror("execl rialto_server");
+                ::execv(path, argv.data());
+                std::perror("execv rialto_server");
             } else {
                 std::perror("dup2");
             }

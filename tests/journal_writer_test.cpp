@@ -135,25 +135,28 @@ bool testReadsCompleteJournalAndTruncatedTail(const std::filesystem::path& path)
     return expectCommands(path, complete_prefix, JournalReadStatus::InvalidRecord);
 }
 
-bool testRejectsUnknownJournalVersion(const std::filesystem::path& path) {
+bool testRejectsInvalidJournalHeaders(const std::filesystem::path& path) {
     if (!expectCommands(path, {}, JournalReadStatus::IoError)) {
         return false;
     }
-    std::ofstream file(path, std::ios::binary);
-    constexpr std::array<char, 8> header{'R', 'I', 'A', 'L', 'T', 'O', 0, 2};
-    file.write(header.data(), static_cast<std::streamsize>(header.size()));
-    file.close();
-    if (!file) {
-        std::cerr << "Could not write a journal with an unsupported version.\n";
-        return false;
+    // Version 2 requires eight more bytes for the capacity. Version 3 is unsupported.
+    for (const char version : {char{2}, char{3}}) {
+        std::ofstream file(path, std::ios::binary);
+        const std::array<char, 8> header{'R', 'I', 'A', 'L', 'T', 'O', 0, version};
+        file.write(header.data(), static_cast<std::streamsize>(header.size()));
+        file.close();
+        if (!file || !expectCommands(path, {}, JournalReadStatus::InvalidHeader)) {
+            std::cerr << "Expected the invalid journal header to be rejected.\n";
+            return false;
+        }
     }
-    return expectCommands(path, {}, JournalReadStatus::InvalidHeader);
+    return true;
 }
 
 } // namespace
 
 int main() {
     const bool reads_commands = rialto::test::withTemporaryJournalPath(testReadsCompleteJournalAndTruncatedTail);
-    const bool rejects_version = rialto::test::withTemporaryJournalPath(testRejectsUnknownJournalVersion);
-    return reads_commands && rejects_version ? 0 : 1;
+    const bool rejects_headers = rialto::test::withTemporaryJournalPath(testRejectsInvalidJournalHeaders);
+    return reads_commands && rejects_headers ? 0 : 1;
 }

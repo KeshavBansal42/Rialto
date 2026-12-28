@@ -162,7 +162,7 @@ class Engine {
 public:
     Engine() = default;
 
-    explicit Engine(std::size_t resting_order_limit) : resting_order_limit_(resting_order_limit) {}
+    explicit Engine(std::optional<std::size_t> resting_order_limit) : resting_order_limit_(resting_order_limit) {}
 
     EngineCommandResult processCommand(const EngineCommand& command) {
         const auto to_command_result = [](auto&& result) -> EngineCommandResult {

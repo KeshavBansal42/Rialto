@@ -71,7 +71,7 @@ bool recordLiveSession(const char* server_path, const std::filesystem::path& jou
     constexpr std::uint64_t buy_id = 7;
     constexpr std::uint64_t sell_id = 8;
 
-    rialto::test::ServerProcess server(server_path, /*capture_stderr=*/true, journal_path.c_str());
+    rialto::test::ServerProcess server(server_path, /*capture_stderr=*/true, {"--journal", journal_path.c_str()});
     if (!server.waitForStartup()) {
         std::cerr << "Expected the journal-enabled server to start.\n" << server.readErrors();
         return false;

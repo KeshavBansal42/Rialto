@@ -4,6 +4,7 @@
 #include <array>
 #include <atomic>
 #include <cerrno>
+#include <charconv>
 #include <chrono>
 #include <csignal>
 #include <cstddef>
@@ -16,6 +17,7 @@
 #include <optional>
 #include <span>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <type_traits>
 #include <unordered_map>
@@ -664,17 +666,35 @@ int runGateway(rialto::SocketFd listener, int epoll_fd, int reply_event_fd, int 
 } // namespace
 
 int main(int argc, char* argv[]) {
-    constexpr std::string_view usage = "Usage: rialto_server [--journal <path>]\n";
+    constexpr std::string_view usage = "Usage: rialto_server [--journal <path>] [--max-resting-orders <count>]\n";
     if (argc == 2 && std::string_view(argv[1]) == "--help") {
         std::cout << usage;
         return 0;
     }
     const char* journal_path = nullptr;
-    if (argc == 3 && std::string_view(argv[1]) == "--journal" && argv[2][0] != '\0') {
-        journal_path = argv[2];
-    } else if (argc != 1) {
-        std::cerr << usage;
-        return 1;
+    std::optional<std::size_t> resting_order_limit;
+    for (int index = 1; index < argc; index += 2) {
+        if (index + 1 == argc) {
+            std::cerr << usage;
+            return 1;
+        }
+        const std::string_view option = argv[index];
+        const std::string_view value = argv[index + 1];
+        if (option == "--journal" && !journal_path && !value.empty()) {
+            journal_path = argv[index + 1];
+        } else if (option == "--max-resting-orders" && !resting_order_limit) {
+            std::size_t limit = 0;
+            const auto* end = value.data() + value.size();
+            const auto parsed = std::from_chars(value.data(), end, limit);
+            if (parsed.ec != std::errc{} || parsed.ptr != end) {
+                std::cerr << "--max-resting-orders requires a nonnegative integer that fits in size_t.\n";
+                return 1;
+            }
+            resting_order_limit = limit;
+        } else {
+            std::cerr << usage;
+            return 1;
+        }
     }
 
     sigset_t shutdown_signals;
@@ -720,7 +740,7 @@ int main(int argc, char* argv[]) {
 
     std::optional<rialto::journal::JournalWriter> journal_writer;
     if (journal_path) {
-        journal_writer = rialto::journal::JournalWriter::create(journal_path);
+        journal_writer = rialto::journal::JournalWriter::create(journal_path, resting_order_limit);
         if (!journal_writer) {
             std::cerr << "Could not create journal " << journal_path << ".\n";
             return 1;
@@ -753,7 +773,8 @@ int main(int argc, char* argv[]) {
     rialto::BoundedQueue<rialto::EngineCommand> commands(command_queue_capacity);
     rialto::BoundedQueue<rialto::EngineReply> replies(reply_queue_capacity);
     std::atomic worker_status{rialto::EngineWorkerStatus::Completed};
-    std::thread worker([&commands, &replies, &reply_event, &worker_status, writer = std::move(journal_writer)]() mutable {
+    std::thread worker([&commands, &replies, &reply_event, &worker_status,
+                        writer = std::move(journal_writer), resting_order_limit]() mutable {
         const auto notify_gateway = [&reply_event] {
             if (!rialto::net::signalEventFd(reply_event.get())) {
                 std::perror("eventfd_write");
@@ -761,7 +782,8 @@ int main(int argc, char* argv[]) {
             }
             return true;
         };
-        const auto status = rialto::runEngineWorker(commands, replies, notify_gateway, std::move(writer));
+        const auto status = rialto::runEngineWorker(commands, replies, notify_gateway, std::move(writer),
+                                                    resting_order_limit);
         if (status != rialto::EngineWorkerStatus::Completed) {
             worker_status.store(status, std::memory_order_release);
             notify_gateway();

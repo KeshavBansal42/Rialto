@@ -1,11 +1,13 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <optional>
 #include <span>
+#include <utility>
 
 #include "rialto/journal/codec.hpp"
 
@@ -33,13 +35,33 @@ public:
             return;
         }
 
-        std::array<std::uint8_t, file_header.size()> header{};
+        std::array<std::uint8_t, file_header_v1.size()> header{};
         if (!readBytes(header)) {
             terminal_status_ = reachedEnd() ? JournalReadStatus::InvalidHeader : JournalReadStatus::IoError;
-        } else if (header != file_header) {
-            terminal_status_ = JournalReadStatus::InvalidHeader;
+            return;
         }
+        if (header == file_header_v1) {
+            return;
+        }
+        if (header != file_header_v2) {
+            terminal_status_ = JournalReadStatus::InvalidHeader;
+            return;
+        }
+
+        std::array<std::uint8_t, resting_order_limit_size> bytes{};
+        if (!readBytes(bytes)) {
+            terminal_status_ = reachedEnd() ? JournalReadStatus::InvalidHeader : JournalReadStatus::IoError;
+            return;
+        }
+        const auto limit = detail::readBigEndian(bytes);
+        if (!std::in_range<std::size_t>(limit)) {
+            terminal_status_ = JournalReadStatus::InvalidHeader;
+            return;
+        }
+        resting_order_limit_ = static_cast<std::size_t>(limit);
     }
+
+    std::optional<std::size_t> restingOrderLimit() const noexcept { return resting_order_limit_; }
 
     [[nodiscard]] JournalReadResult readNext() {
         if (terminal_status_) {
@@ -87,6 +109,7 @@ private:
 
     std::ifstream file_;
     std::optional<JournalReadStatus> terminal_status_;
+    std::optional<std::size_t> resting_order_limit_;
 };
 
 } // namespace rialto::journal

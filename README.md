@@ -37,6 +37,14 @@ Start the server with a fresh journal path.
 
 The journal records commands in engine order, including orders the engine rejects. Press Ctrl+C to shut down and flush the journal.
 
+To limit the whole book to two resting orders, start the server with a fresh path and a capacity.
+
+```sh
+./build/rialto_server --journal capped-session.bin --max-resting-orders 2
+```
+
+At capacity, new limit orders receive rejection reason 4. Version 2 journals store the configured limit so replay can apply the same rule. Replay reads version 1 journals with unlimited capacity.
+
 Replay the saved journal to print the last command and final bid and ask levels.
 
 ```sh

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <concepts>
+#include <cstddef>
 #include <optional>
 #include <utility>
 
@@ -23,8 +24,10 @@ template <typename NotifyReply>
     requires std::invocable<NotifyReply&>
 EngineWorkerStatus runEngineWorker(BoundedQueue<EngineCommand>& commands, BoundedQueue<EngineReply>& replies,
                                    NotifyReply notify_reply,
-                                   std::optional<journal::JournalWriter> journal_writer = std::nullopt) {
-    Engine engine;
+                                   std::optional<journal::JournalWriter> journal_writer = std::nullopt,
+                                   std::optional<std::size_t> resting_order_limit = std::nullopt) {
+    // A journaled run uses the limit stored in its header.
+    Engine engine(journal_writer ? journal_writer->restingOrderLimit() : resting_order_limit);
     auto status = EngineWorkerStatus::Completed;
     while (const auto command = commands.waitPop()) {
         if (journal_writer && !journal_writer->append(*command)) {
