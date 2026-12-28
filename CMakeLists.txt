@@ -60,6 +60,12 @@ if(BUILD_TESTING)
 
     add_test(NAME journal_writer_test COMMAND journal_writer_test)
 
+    add_executable(journal_replay_test tests/journal_replay_test.cpp)
+    target_compile_features(journal_replay_test PRIVATE cxx_std_20)
+    target_include_directories(journal_replay_test PRIVATE include)
+
+    add_test(NAME journal_replay_test COMMAND journal_replay_test)
+
     add_executable(framing_test tests/framing_test.cpp)
     target_compile_features(framing_test PRIVATE cxx_std_20)
     target_include_directories(framing_test PRIVATE include)

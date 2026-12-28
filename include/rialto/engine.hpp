@@ -154,8 +154,8 @@ public:
         if (const auto* market = std::get_if<NewMarketFields>(&command.payload)) {
             return std::visit(to_command_result, processMarketOrder(command.client_id, *market));
         }
-        if (const auto* snapshot = std::get_if<SnapshotRequest>(&command.payload)) {
-            return book_.snapshot(snapshot->depth);
+        if (const auto* request = std::get_if<SnapshotRequest>(&command.payload)) {
+            return snapshot(request->depth);
         }
 
         const auto& cancel = std::get<CancelFields>(command.payload);
@@ -184,6 +184,10 @@ public:
 
     std::size_t restingOrderCount() const {
         return book_.restingOrderCount();
+    }
+
+    BookSnapshot snapshot(std::size_t depth) const {
+        return book_.snapshot(depth);
     }
 
 private:
