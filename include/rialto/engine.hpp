@@ -16,6 +16,7 @@ enum class OrderRejection : std::uint16_t {
     InvalidOrder = 1,
     StaleOrderId = 2,
     OrderNotFound = 3,
+    CapacityReached = 4,
 };
 
 struct LevelUpdate {
@@ -85,14 +86,20 @@ inline std::vector<LevelUpdate> collectMatchedLevelUpdates(const OrderBook& book
 }
 
 inline LimitOrderResult processLimitOrder(OrderBook& book, ClientId client_id,
-                                          const NewLimitFields& fields) {
+                                          const NewLimitFields& fields,
+                                          std::optional<std::size_t> resting_order_limit = std::nullopt) {
     if (fields.wire_side > 1 || fields.price_ticks == 0 ||
         !std::in_range<Price>(fields.price_ticks) || fields.quantity == 0) {
         return OrderRejection::InvalidOrder;
     }
 
+    const OrderKey key{client_id, fields.order_id};
+    if (resting_order_limit && book.restingOrderCount() >= *resting_order_limit) {
+        return book.orderIdAvailable(key) ? OrderRejection::CapacityReached : OrderRejection::StaleOrderId;
+    }
+
     LimitOrder order{
-        .key = {client_id, fields.order_id},
+        .key = key,
         .side = fields.wire_side == 0 ? Side::Buy : Side::Sell,
         .price = static_cast<Price>(fields.price_ticks),
         .quantity = fields.quantity,
@@ -153,6 +160,10 @@ inline CancelOrderResult processCancelOrder(OrderBook& book, const OrderKey& key
 
 class Engine {
 public:
+    Engine() = default;
+
+    explicit Engine(std::size_t resting_order_limit) : resting_order_limit_(resting_order_limit) {}
+
     EngineCommandResult processCommand(const EngineCommand& command) {
         const auto to_command_result = [](auto&& result) -> EngineCommandResult {
             return std::forward<decltype(result)>(result);
@@ -173,7 +184,7 @@ public:
     }
 
     LimitOrderResult processLimitOrder(ClientId client_id, const NewLimitFields& fields) {
-        return rialto::processLimitOrder(book_, client_id, fields);
+        return rialto::processLimitOrder(book_, client_id, fields, resting_order_limit_);
     }
 
     MarketOrderResult processMarketOrder(ClientId client_id, const NewMarketFields& fields) {
@@ -202,6 +213,7 @@ public:
 
 private:
     OrderBook book_;
+    std::optional<std::size_t> resting_order_limit_;
 };
 
 inline EngineReply processEngineCommand(Engine& engine, const EngineCommand& command) {

@@ -267,6 +267,14 @@ namespace rialto
             return order_index_.contains(key);
         }
 
+        bool orderIdAvailable(const OrderKey& key) const {
+            if (hasOrder(key)) {
+                return false;
+            }
+            const auto last = last_accepted_id_.find(key.client_id);
+            return last == last_accepted_id_.end() || last->second < key.order_id;
+        }
+
         std::optional<LimitOrder> restingOrder(const OrderKey& key) const {
             const auto location = order_index_.find(key);
             if (location == order_index_.end()) {
@@ -305,9 +313,10 @@ namespace rialto
         }
 
         std::optional<std::vector<Trade>> matchLimitOrder(LimitOrder& order) {
-            if(hasOrder(order.key) || order.quantity==0 || order.price<=0 || (order.side!=Side::Buy && order.side!=Side::Sell)) return std::nullopt;
-            auto client_it = last_accepted_id_.find(order.key.client_id);
-            if(client_it != last_accepted_id_.end() && client_it->second >= order.key.order_id) return std::nullopt;
+            if (order.quantity == 0 || order.price <= 0 || (order.side != Side::Buy && order.side != Side::Sell) ||
+                !orderIdAvailable(order.key)) {
+                return std::nullopt;
+            }
             std::vector<Trade> trades = matchIncoming(order.key, order.side, order.quantity, order.price);
             if(order.quantity>0) addOrder(order);
             last_accepted_id_[order.key.client_id] = order.key.order_id;
@@ -325,9 +334,10 @@ namespace rialto
         }
 
         std::optional<std::vector<Trade>> matchMarketOrder(MarketOrder& order) {
-            if(hasOrder(order.key) || order.quantity==0 || (order.side!=Side::Buy && order.side!=Side::Sell)) return std::nullopt;
-            auto client_it = last_accepted_id_.find(order.key.client_id);
-            if(client_it != last_accepted_id_.end() && client_it->second >= order.key.order_id) return std::nullopt;
+            if (order.quantity == 0 || (order.side != Side::Buy && order.side != Side::Sell) ||
+                !orderIdAvailable(order.key)) {
+                return std::nullopt;
+            }
             std::vector<Trade> trades = matchIncoming(order.key, order.side, order.quantity, std::nullopt);
             last_accepted_id_[order.key.client_id] = order.key.order_id;
             return trades;

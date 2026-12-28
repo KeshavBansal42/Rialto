@@ -222,6 +222,71 @@ bool testCancelRepliesReportRemainingBidQuantity() {
     return true;
 }
 
+bool testCapacityRejectionAllowsRetryAfterCancel() {
+    rialto::Engine engine{2};
+    const auto first = engine.processCommand({1, 1, rialto::NewLimitFields{1, 0, 100, 10}});
+    const auto second = engine.processCommand({1, 2, rialto::NewLimitFields{2, 0, 99, 5}});
+    const rialto::BookSnapshot full_book{{{100, 10}, {99, 5}}, {}};
+    if (!std::holds_alternative<rialto::AcceptedLimitOrder>(first) ||
+        !std::holds_alternative<rialto::AcceptedLimitOrder>(second) ||
+        engine.restingOrderCount() != 2 || engine.snapshot(3) != full_book) {
+        std::cerr << "Expected the first two buys to fill the available resting-order slots.\n";
+        return false;
+    }
+
+    constexpr rialto::NewLimitFields third_buy{3, 0, 101, 7};
+    const auto rejected = engine.processCommand({1, 3, third_buy});
+    const auto* reason = std::get_if<rialto::OrderRejection>(&rejected);
+    if (!reason || static_cast<std::uint16_t>(*reason) != 4 ||
+        engine.restingOrderCount() != 2 || engine.snapshot(3) != full_book) {
+        std::cerr << "Expected the third buy to be rejected with reason 4 while both earlier buys stayed.\n";
+        return false;
+    }
+
+    const auto cancelled = engine.processCommand({1, 4, rialto::CancelFields{1}});
+    const auto* accepted_cancel = std::get_if<rialto::AcceptedCancelOrder>(&cancelled);
+    if (!accepted_cancel || accepted_cancel->cancelled_quantity != 10 || engine.restingOrderCount() != 1) {
+        std::cerr << "Expected cancelling order 1 to free a slot.\n";
+        return false;
+    }
+
+    const auto retried = engine.processCommand({1, 5, third_buy});
+    const auto* accepted = std::get_if<rialto::AcceptedLimitOrder>(&retried);
+    constexpr rialto::LimitOrder expected_order{{1, 3}, rialto::Side::Buy, 101, 7};
+    const rialto::BookSnapshot expected_book{{{101, 7}, {99, 5}}, {}};
+    if (!accepted || accepted->resting != expected_order || engine.restingOrderCount() != 2 ||
+        engine.snapshot(3) != expected_book) {
+        std::cerr << "Expected the retry with order ID 3 to rest alongside order 2.\n";
+        return false;
+    }
+    return true;
+}
+
+bool testFullBookRejectsLimitBeforeMatching() {
+    rialto::Engine engine{1};
+    const auto buy = engine.processLimitOrder(1, {1, 0, 100, 10});
+    if (!std::holds_alternative<rialto::AcceptedLimitOrder>(buy)) {
+        std::cerr << "Expected the buy to occupy the only resting-order slot.\n";
+        return false;
+    }
+
+    const auto sell = engine.processLimitOrder(2, {1, 1, 100, 10});
+    const rialto::BookSnapshot expected_book{{{100, 10}}, {}};
+    if (sell != rialto::LimitOrderResult{rialto::OrderRejection::CapacityReached} ||
+        engine.snapshot(2) != expected_book) {
+        std::cerr << "Expected the crossing limit sell to be rejected before it could fill the bid.\n";
+        return false;
+    }
+
+    const auto market = engine.processMarketOrder(2, {1, 1, 10});
+    const auto* accepted = std::get_if<rialto::AcceptedMarketOrder>(&market);
+    if (!accepted || accepted->trades.size() != 1 || accepted->unfilled != 0 || !engine.empty()) {
+        std::cerr << "Expected the market sell to clear the full book.\n";
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 int main() {
@@ -232,7 +297,10 @@ int main() {
     const bool engine_passed = testEngineRestsAndCancelsOrder();
     const bool command_passed = testProcessCommandRestsMatchesAndCancels();
     const bool level_update_passed = testCancelRepliesReportRemainingBidQuantity();
+    const bool capacity_passed = testCapacityRejectionAllowsRetryAfterCancel();
+    const bool market_at_capacity_passed = testFullBookRejectsLimitBeforeMatching();
     const bool passed = resting_passed && rejection_passed && market_passed && cancellation_passed &&
-                        engine_passed && command_passed && level_update_passed;
+                        engine_passed && command_passed && level_update_passed && capacity_passed &&
+                        market_at_capacity_passed;
     return passed ? 0 : 1;
 }
