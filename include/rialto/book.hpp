@@ -23,6 +23,8 @@ namespace rialto
     struct BookSnapshot {
         std::vector<BookLevel> bids;
         std::vector<BookLevel> asks;
+
+        bool operator==(const BookSnapshot&) const = default;
     };
 
     struct OrderBook

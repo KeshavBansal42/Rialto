@@ -39,6 +39,8 @@ namespace rialto
         Side side;
         Price price;
         Quantity quantity;
+
+        bool operator==(const LimitOrder&) const = default;
     };
 
     struct NewLimitFields {
@@ -83,5 +85,7 @@ namespace rialto
         Price price;
         Quantity buy_remaining;
         Quantity sell_remaining;
+
+        bool operator==(const Trade&) const = default;
     };
 } // namespace rialto

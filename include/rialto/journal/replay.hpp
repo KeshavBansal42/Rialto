@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <optional>
 
 #include "rialto/engine.hpp"
@@ -24,7 +25,9 @@ struct JournalReplayResult {
     std::optional<BookSnapshot> book = std::nullopt;
 };
 
-[[nodiscard]] inline JournalReplayResult replayJournal(const std::filesystem::path& path) {
+// The reply reference is valid for the duration of the callback.
+[[nodiscard]] inline JournalReplayResult replayJournal(const std::filesystem::path& path,
+                                                      const std::function<void(const EngineReply&)>& on_reply = {}) {
     JournalReader reader(path);
     Engine engine;
     std::optional<std::uint64_t> last_sequence;
@@ -56,8 +59,11 @@ struct JournalReplayResult {
             return {JournalReplayStatus::NonconsecutiveSequence, last_sequence};
         }
 
-        processEngineCommand(engine, command);
+        const auto reply = processEngineCommand(engine, command);
         last_sequence = sequence;
+        if (on_reply) {
+            on_reply(reply);
+        }
     }
 }
 

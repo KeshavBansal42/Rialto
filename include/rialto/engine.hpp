@@ -22,6 +22,8 @@ struct LevelUpdate {
     Side side;
     Price price;
     std::uint64_t aggregate_quantity;
+
+    bool operator==(const LevelUpdate&) const = default;
 };
 
 struct AcceptedLimitOrder {
@@ -29,6 +31,8 @@ struct AcceptedLimitOrder {
     std::optional<LimitOrder> resting;
     std::optional<LevelUpdate> resting_level_update;
     std::vector<LevelUpdate> matched_level_updates;
+
+    bool operator==(const AcceptedLimitOrder&) const = default;
 };
 
 using LimitOrderResult = std::variant<AcceptedLimitOrder, OrderRejection>;
@@ -37,6 +41,8 @@ struct AcceptedMarketOrder {
     std::vector<Trade> trades;
     Quantity unfilled;
     std::vector<LevelUpdate> level_updates;
+
+    bool operator==(const AcceptedMarketOrder&) const = default;
 };
 
 using MarketOrderResult = std::variant<AcceptedMarketOrder, OrderRejection>;
@@ -44,6 +50,8 @@ using MarketOrderResult = std::variant<AcceptedMarketOrder, OrderRejection>;
 struct AcceptedCancelOrder {
     Quantity cancelled_quantity;
     LevelUpdate level_update;
+
+    bool operator==(const AcceptedCancelOrder&) const = default;
 };
 
 using CancelOrderResult = std::variant<AcceptedCancelOrder, OrderRejection>;
@@ -58,6 +66,8 @@ struct EngineReply {
     EngineCommandResult result;
     std::optional<Price> best_bid;
     std::size_t resting_order_count;
+
+    bool operator==(const EngineReply&) const = default;
 };
 
 inline std::vector<LevelUpdate> collectMatchedLevelUpdates(const OrderBook& book, Side incoming_side,
