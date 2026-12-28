@@ -37,6 +37,15 @@ Start the server with a fresh journal path.
 
 The journal records commands in engine order, including orders the engine rejects. Press Ctrl+C to shut down and flush the journal.
 
+Replay the saved journal to print the last command and final bid and ask levels.
+
+```sh
+cmake --build build --target rialto_replay
+./build/rialto_replay session.bin
+```
+
+A truncated final record produces a warning and the book rebuilt through the last complete command. A format error or a command sequence gap exits with an error.
+
 ## Release TCP round-trip baseline
 
 Measured at commit `9f00967` on an AMD Ryzen 7 6800H running Linux x86-64. The client and server used GCC 13.3.0 with CMake's `Release` configuration (`-O3 -DNDEBUG`).

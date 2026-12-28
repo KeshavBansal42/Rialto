@@ -27,6 +27,10 @@ add_executable(rialto_client apps/rialto_client.cpp apps/interactive_client.cpp)
 target_compile_features(rialto_client PRIVATE cxx_std_20)
 target_include_directories(rialto_client PRIVATE include)
 
+add_executable(rialto_replay apps/rialto_replay.cpp)
+target_compile_features(rialto_replay PRIVATE cxx_std_20)
+target_include_directories(rialto_replay PRIVATE include)
+
 include(CTest)
 
 if(BUILD_TESTING)
@@ -124,6 +128,14 @@ if(BUILD_TESTING)
 
     add_test(NAME server_journal_test COMMAND server_journal_test $<TARGET_FILE:rialto_server>)
 
+    add_executable(replay_cli_test tests/replay_cli_test.cpp)
+    target_compile_features(replay_cli_test PRIVATE cxx_std_20)
+    target_include_directories(replay_cli_test PRIVATE include apps)
+    target_link_libraries(replay_cli_test PRIVATE Threads::Threads)
+    add_dependencies(replay_cli_test rialto_server rialto_replay)
+
+    add_test(NAME replay_cli_test COMMAND replay_cli_test $<TARGET_FILE:rialto_server> $<TARGET_FILE:rialto_replay>)
+
     add_executable(server_stress_test tests/server_stress_test.cpp)
     target_compile_features(server_stress_test PRIVATE cxx_std_20)
     target_include_directories(server_stress_test PRIVATE include apps)
@@ -172,7 +184,8 @@ if(BUILD_TESTING)
 
     add_test(NAME interactive_client_test COMMAND interactive_client_test
              $<TARGET_FILE:rialto_server> $<TARGET_FILE:rialto_client>)
-    set_tests_properties(server_shutdown_test server_journal_test server_stress_test server_snapshot_test server_market_level_test
-                         server_limit_level_test server_slow_subscriber_test interactive_client_test
+    set_tests_properties(server_shutdown_test server_journal_test replay_cli_test server_stress_test
+                         server_snapshot_test server_market_level_test server_limit_level_test
+                         server_slow_subscriber_test interactive_client_test
                          PROPERTIES TIMEOUT 15 RESOURCE_LOCK rialto_port_9000)
 endif()
