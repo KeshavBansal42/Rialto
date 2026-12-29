@@ -1,4 +1,5 @@
 #include <iostream>
+#include <latch>
 #include <optional>
 #include <thread>
 #include <variant>
@@ -94,8 +95,68 @@ bool testEngineCommandRoundTrip() {
     return true;
 }
 
+bool testWaitPopWakesAndDrainsOnClose() {
+    rialto::SpscQueue<rialto::EngineCommand> queue{2};
+    std::latch ready{1};
+    std::latch first_popped{1};
+    std::latch closed{1};
+    std::optional<rialto::EngineCommand> first;
+    std::optional<rialto::EngineCommand> second;
+    std::optional<rialto::EngineCommand> end;
+
+    std::thread consumer([&] {
+        ready.count_down();
+        first = queue.waitPop();
+        first_popped.count_down();
+        closed.wait();
+        second = queue.waitPop();
+        end = queue.waitPop();
+    });
+
+    ready.wait();
+    const bool pushed_buy = queue.tryPush({3, 7, rialto::NewLimitFields{42, 0, 100, 10}});
+    if (pushed_buy) {
+        // The first push must let the consumer proceed before close can wake it.
+        first_popped.wait();
+    }
+    const bool pushed_cancel = queue.tryPush({3, 8, rialto::CancelFields{42}});
+    queue.close();
+    closed.count_down();
+    consumer.join();
+
+    if (!pushed_buy || !pushed_cancel || !first || !second || end ||
+        first->command_sequence != 7 || !std::holds_alternative<rialto::NewLimitFields>(first->payload) ||
+        second->command_sequence != 8 || !std::holds_alternative<rialto::CancelFields>(second->payload)) {
+        std::cerr << "Expected the buy to wake the consumer and the pending cancel to drain before nullopt.\n";
+        return false;
+    }
+    return true;
+}
+
+bool testClosingEmptyQueueWakesConsumer() {
+    rialto::SpscQueue<int> queue{2};
+    std::latch ready{1};
+    std::optional<int> result = 0;
+    std::thread consumer([&] {
+        ready.count_down();
+        result = queue.waitPop();
+    });
+
+    ready.wait();
+    queue.close();
+    consumer.join();
+
+    if (result || queue.tryPush(10)) {
+        std::cerr << "Expected an empty result and no new pushes after closing the empty queue.\n";
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 int main() {
-    return testWraparound() && testProducerAndConsumer() && testEngineCommandRoundTrip() ? 0 : 1;
+    const bool passed = testWraparound() && testProducerAndConsumer() && testEngineCommandRoundTrip() &&
+                        testWaitPopWakesAndDrainsOnClose() && testClosingEmptyQueueWakesConsumer();
+    return passed ? 0 : 1;
 }
