@@ -10,6 +10,7 @@
 
 #include "rialto/engine_worker.hpp"
 #include "rialto/journal/writer.hpp"
+#include "rialto/spsc_queue.hpp"
 #include "journal_test_support.hpp"
 
 namespace {
@@ -79,6 +80,46 @@ bool testOrderReplies() {
 
     if (end) {
         std::cerr << "Expected std::nullopt after draining the worker's reply queue.\n";
+        return false;
+    }
+    return true;
+}
+
+bool testDrainsSpscCommands() {
+    rialto::SpscQueue<rialto::EngineCommand> commands{2};
+    rialto::BoundedQueue<rialto::EngineReply> replies{1};
+    constexpr rialto::OrderKey key{7, 1};
+    constexpr rialto::LimitOrder expected_order{key, rialto::Side::Buy, 100, 10};
+    if (!commands.tryPush({key.client_id, 1, rialto::NewLimitFields{key.order_id, 0, 100, 10}}) ||
+        !commands.tryPush({key.client_id, 2, rialto::CancelFields{key.order_id}})) {
+        std::cerr << "Expected both commands to fit in the SPSC queue.\n";
+        return false;
+    }
+    // Close before starting the worker so both commands are pending at shutdown.
+    commands.close();
+
+    auto status = rialto::EngineWorkerStatus::Completed;
+    std::thread worker([&] { status = rialto::runEngineWorker(commands, replies); });
+    const auto buy_reply = replies.waitPop();
+    const auto cancel_reply = replies.waitPop();
+    const auto end = replies.waitPop();
+    worker.join();
+
+    const auto* buy = buy_reply ? std::get_if<rialto::AcceptedLimitOrder>(&buy_reply->result) : nullptr;
+    if (!buy || buy->resting != expected_order || buy_reply->command_sequence != 1 ||
+        buy_reply->best_bid != 100 || buy_reply->resting_order_count != 1) {
+        std::cerr << "Expected the SPSC buy to rest all 10 units at 100.\n";
+        return false;
+    }
+    const auto* cancel = cancel_reply ? std::get_if<rialto::AcceptedCancelOrder>(&cancel_reply->result) : nullptr;
+    if (!cancel || cancel->cancelled_quantity != 10 || cancel_reply->client_id != key.client_id ||
+        cancel_reply->order_id != key.order_id || cancel_reply->command_sequence != 2 ||
+        cancel_reply->best_bid || cancel_reply->resting_order_count != 0) {
+        std::cerr << "Expected the next reply to cancel all 10 units and empty the book.\n";
+        return false;
+    }
+    if (end || status != rialto::EngineWorkerStatus::Completed) {
+        std::cerr << "Expected the worker to close the reply queue and exit successfully.\n";
         return false;
     }
     return true;
@@ -229,8 +270,11 @@ bool testStopsWhenJournalAppendFails(const std::filesystem::path& path) {
 
 int main() {
     const bool order_replies_passed = testOrderReplies();
+    const bool spsc_commands_passed = testDrainsSpscCommands();
     const bool snapshot_passed = testSnapshotBetweenBuyAndCancel();
     const bool journal_passed = rialto::test::withTemporaryJournalPath(testJournalsAcceptedAndRejectedCommands);
     const bool journal_failure_passed = rialto::test::withTemporaryJournalPath(testStopsWhenJournalAppendFails);
-    return order_replies_passed && snapshot_passed && journal_passed && journal_failure_passed ? 0 : 1;
+    const bool passed =
+        order_replies_passed && spsc_commands_passed && snapshot_passed && journal_passed && journal_failure_passed;
+    return passed ? 0 : 1;
 }

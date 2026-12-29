@@ -22,9 +22,9 @@ enum class EngineWorkerStatus {
     JournalCloseFailed,
 };
 
-template <typename NotifyReply>
+template <typename NotifyReply, typename CommandQueue>
     requires std::invocable<NotifyReply&>
-EngineWorkerStatus runEngineWorker(BoundedQueue<EngineCommand>& commands, BoundedQueue<EngineReply>& replies,
+EngineWorkerStatus runEngineWorker(CommandQueue& commands, BoundedQueue<EngineReply>& replies,
                                    NotifyReply notify_reply,
                                    std::optional<journal::JournalWriter> journal_writer = std::nullopt,
                                    std::optional<std::size_t> resting_order_limit = std::nullopt,
@@ -64,8 +64,9 @@ EngineWorkerStatus runEngineWorker(BoundedQueue<EngineCommand>& commands, Bounde
     return status;
 }
 
-inline EngineWorkerStatus runEngineWorker(BoundedQueue<EngineCommand>& commands, BoundedQueue<EngineReply>& replies,
-                                          std::optional<journal::JournalWriter> journal_writer = std::nullopt) {
+template <typename CommandQueue>
+EngineWorkerStatus runEngineWorker(CommandQueue& commands, BoundedQueue<EngineReply>& replies,
+                                   std::optional<journal::JournalWriter> journal_writer = std::nullopt) {
     return runEngineWorker(commands, replies, [] { return true; }, std::move(journal_writer));
 }
 
