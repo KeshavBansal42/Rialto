@@ -1,12 +1,17 @@
 #include "fixed_rate_client.hpp"
 #include "fixed_rate_schedule.hpp"
+#include "round_trip_stats.hpp"
 
 #include <array>
 #include <cerrno>
 #include <cstdio>
+#include <iomanip>
 #include <iostream>
+#include <new>
 #include <optional>
 #include <span>
+#include <stdexcept>
+#include <vector>
 
 #include <poll.h>
 #include <sys/socket.h>
@@ -24,12 +29,14 @@ constexpr std::uint32_t quantity = 10;
 constexpr std::uint64_t price_ticks = 100;
 
 struct BuyReplies {
-    std::uint64_t completed = 0;
     std::optional<AcceptedFields> accepted;
+    std::vector<Clock::time_point> deadlines;
+    std::vector<std::chrono::microseconds> samples;
 
-    bool drain(ReceiveBuffer& buffer, std::uint64_t sent) {
+    bool drain(ReceiveBuffer& buffer, std::uint64_t sent, Clock::time_point received_at) {
         for (auto frame = peekFrame(buffer.bytes()); frame.status != FrameStatus::NeedMore;
              frame = peekFrame(buffer.bytes())) {
+            const auto completed = samples.size();
             if (frame.status == FrameStatus::InvalidHeader || completed == sent) {
                 return false;
             }
@@ -46,8 +53,8 @@ struct BuyReplies {
                     rested->event_sequence <= accepted->event_sequence) {
                     return false;
                 }
+                samples.push_back(scheduledToRestedLatency(deadlines[completed], received_at));
                 accepted.reset();
-                ++completed;
             }
             buffer.consume(frame.frame_size);
         }
@@ -71,27 +78,43 @@ timespec timeUntil(Clock::time_point deadline) {
 
 int runFixedRateClient(int socket_fd, net::ReceiveBuffer& buffer,
                        std::chrono::microseconds interval, std::uint32_t order_count) {
-    FixedRateSchedule schedule{Clock::now(), interval};
     BuyReplies replies;
+    try {
+        replies.deadlines.reserve(order_count);
+        replies.samples.reserve(order_count);
+    } catch (const std::bad_alloc&) {
+        std::cerr << "Could not allocate timing storage for fixed-rate buys.\n";
+        return 1;
+    } catch (const std::length_error&) {
+        std::cerr << "Fixed-rate order count exceeds timing storage capacity.\n";
+        return 1;
+    }
+    auto received_at = Clock::now();
+    FixedRateSchedule schedule{received_at, interval};
     std::uint64_t sent = 0;
     std::array<std::uint8_t, net::detail::new_limit_frame_size> outgoing;
     std::span<const std::uint8_t> pending;
     std::array<std::uint8_t, net::detail::max_frame_size> incoming;
 
     while (true) {
-        if (!replies.drain(buffer, sent)) {
+        if (!replies.drain(buffer, sent, received_at)) {
             std::cerr << "Expected ACCEPTED and RESTED in order for every fixed-rate buy.\n";
             return 1;
         }
-        if (replies.completed == order_count) {
-            std::cout << "Fixed-rate buys completed: " << replies.completed << '\n';
+        if (replies.samples.size() == order_count) {
+            const auto summary = sortAndSummarizeRoundTrips(replies.samples);
+            std::cout << "Fixed-rate buys completed: " << replies.samples.size() << '\n'
+                      << "Scheduled-to-RESTED summary: samples=" << replies.samples.size()
+                      << " p50=" << std::fixed << std::setprecision(1) << summary.p50_us
+                      << " us p95=" << summary.p95.count() << " us\n";
             return 0;
         }
 
         std::optional<timespec> timeout;
         if (pending.empty() && sent < order_count) {
             if (const auto deadline = schedule.nextDeadline()) {
-                if (schedule.takeDue(Clock::now())) {
+                if (const auto due = schedule.takeDue(Clock::now())) {
+                    replies.deadlines.push_back(*due);
                     outgoing = encodeNewLimit(sent + 1, 0, price_ticks, quantity);
                     pending = outgoing;
                 } else {
@@ -137,6 +160,7 @@ int runFixedRateClient(int socket_fd, net::ReceiveBuffer& buffer,
                 std::cerr << "Server closed before all fixed-rate replies arrived.\n";
                 return 1;
             }
+            received_at = Clock::now();
             if (!buffer.append(std::span{incoming}.first(static_cast<std::size_t>(received)))) {
                 std::cerr << "Fixed-rate receive buffer is full.\n";
                 return 1;

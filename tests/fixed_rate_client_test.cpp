@@ -1,8 +1,10 @@
 #include <cerrno>
 #include <csignal>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <iostream>
+#include <memory>
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -76,13 +78,26 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
+    const auto close_file = [](std::FILE* file) { std::fclose(file); };
+    const std::unique_ptr<std::FILE, decltype(close_file)> output(std::tmpfile(), close_file);
+    if (!output) {
+        std::perror("tmpfile");
+        return 1;
+    }
+
     const auto child = ::fork();
     if (child == -1) {
         std::perror("fork");
         return 1;
     }
     if (child == 0) {
-        ::execl(argv[1], argv[1], "--fixed-rate", "100", "3", static_cast<char*>(nullptr));
+        const auto output_fd = ::fileno(output.get());
+        if (::dup2(output_fd, STDOUT_FILENO) != -1) {
+            if (output_fd != STDOUT_FILENO) {
+                ::close(output_fd);
+            }
+            ::execl(argv[1], argv[1], "--fixed-rate", "100", "3", static_cast<char*>(nullptr));
+        }
         ::_exit(1);
     }
 
@@ -99,5 +114,18 @@ int main(int argc, char* argv[]) {
         std::cerr << "Expected the fixed-rate client to complete all three buys successfully.\n";
         return 1;
     }
-    return 0;
+    std::rewind(output.get());
+    char line[256];
+    while (std::fgets(line, sizeof(line), output.get())) {
+        std::size_t samples = 0;
+        double p50 = 0;
+        long long p95 = 0;
+        if (std::sscanf(line, "Scheduled-to-RESTED summary: samples=%zu p50=%lf us p95=%lld us",
+                        &samples, &p50, &p95) == 3 &&
+            samples == 3 && p50 >= 0.0 && static_cast<double>(p95) >= p50) {
+            return 0;
+        }
+    }
+    std::cerr << "Expected scheduled-to-RESTED p50 and p95 for all three buys.\n";
+    return 1;
 }
