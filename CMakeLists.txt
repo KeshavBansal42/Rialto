@@ -102,6 +102,11 @@ if(BUILD_TESTING)
 
     add_test(NAME round_trip_stats_test COMMAND round_trip_stats_test)
 
+    add_executable(fixed_rate_schedule_test tests/fixed_rate_schedule_test.cpp)
+    target_compile_features(fixed_rate_schedule_test PRIVATE cxx_std_20)
+    target_include_directories(fixed_rate_schedule_test PRIVATE apps)
+    add_test(NAME fixed_rate_schedule_test COMMAND fixed_rate_schedule_test)
+
     add_executable(bounded_queue_test tests/bounded_queue_test.cpp)
     target_compile_features(bounded_queue_test PRIVATE cxx_std_20)
     target_include_directories(bounded_queue_test PRIVATE include)
