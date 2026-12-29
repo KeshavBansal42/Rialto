@@ -1,8 +1,10 @@
 #include <iostream>
 #include <optional>
 #include <thread>
+#include <variant>
 
 #include "rialto/spsc_queue.hpp"
+#include "rialto/types.hpp"
 
 namespace {
 
@@ -58,8 +60,42 @@ bool testProducerAndConsumer() {
     return in_order;
 }
 
+bool testEngineCommandRoundTrip() {
+    rialto::SpscQueue<rialto::EngineCommand> queue{2};
+    constexpr rialto::NewLimitFields buy_fields{42, 0, 100, 10};
+    constexpr rialto::EngineCommand buy{3, 7, buy_fields};
+    constexpr rialto::EngineCommand cancel{3, 8, rialto::CancelFields{buy_fields.order_id}};
+    if (!queue.tryPush(buy) || !queue.tryPush(cancel)) {
+        std::cerr << "Expected both engine commands to fit in the queue.\n";
+        return false;
+    }
+
+    const auto first = queue.tryPop();
+    const auto* received_buy = first ? std::get_if<rialto::NewLimitFields>(&first->payload) : nullptr;
+    if (!received_buy || first->client_id != buy.client_id || first->command_sequence != buy.command_sequence ||
+        received_buy->order_id != buy_fields.order_id || received_buy->wire_side != buy_fields.wire_side ||
+        received_buy->price_ticks != buy_fields.price_ticks || received_buy->quantity != buy_fields.quantity) {
+        std::cerr << "Expected client 3's limit buy of 10 at 100 for order 42 and sequence 7 first.\n";
+        return false;
+    }
+
+    const auto second = queue.tryPop();
+    const auto* received_cancel = second ? std::get_if<rialto::CancelFields>(&second->payload) : nullptr;
+    if (!received_cancel || second->client_id != cancel.client_id ||
+        second->command_sequence != cancel.command_sequence || received_cancel->order_id != buy_fields.order_id) {
+        std::cerr << "Expected client 3's cancel for order 42 and sequence 8 second.\n";
+        return false;
+    }
+
+    if (queue.tryPop()) {
+        std::cerr << "Expected the queue to be empty after both engine commands.\n";
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 int main() {
-    return testWraparound() && testProducerAndConsumer() ? 0 : 1;
+    return testWraparound() && testProducerAndConsumer() && testEngineCommandRoundTrip() ? 0 : 1;
 }
