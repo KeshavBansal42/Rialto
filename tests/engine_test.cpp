@@ -337,6 +337,38 @@ bool testReusedPoolSlotPreservesFifo() {
     return true;
 }
 
+bool testPooledFifoAfterMiddleCancel() {
+    rialto::Engine engine{3};
+    const auto first = engine.processLimitOrder(1, {1, 0, 100, 10});
+    const auto middle = engine.processLimitOrder(1, {2, 0, 100, 20});
+    const auto last = engine.processLimitOrder(1, {3, 0, 100, 30});
+    if (!std::holds_alternative<rialto::AcceptedLimitOrder>(first) ||
+        !std::holds_alternative<rialto::AcceptedLimitOrder>(middle) ||
+        !std::holds_alternative<rialto::AcceptedLimitOrder>(last) || engine.restingOrderCount() != 3) {
+        std::cerr << "Expected all three buys to rest at the same price.\n";
+        return false;
+    }
+    const auto cancelled = engine.processCancelOrder({1, 2});
+    const auto* cancel = std::get_if<rialto::AcceptedCancelOrder>(&cancelled);
+    const rialto::BookSnapshot remaining_bids{{{100, 40}}, {}};
+    if (!cancel || cancel->cancelled_quantity != 20 || engine.restingOrderCount() != 2 ||
+        engine.snapshot(1) != remaining_bids) {
+        std::cerr << "Expected cancelling the middle order to leave 40 units across the other two buys.\n";
+        return false;
+    }
+
+    const auto sell = engine.processMarketOrder(2, {1, 1, 40});
+    const auto* accepted = std::get_if<rialto::AcceptedMarketOrder>(&sell);
+    if (!accepted || accepted->unfilled != 0 || accepted->trades.size() != 2 ||
+        accepted->trades[0].buy_key != rialto::OrderKey{1, 1} || accepted->trades[0].quantity != 10 ||
+        accepted->trades[1].buy_key != rialto::OrderKey{1, 3} || accepted->trades[1].quantity != 30 ||
+        !engine.empty() || engine.bestBid() || engine.restingOrderCount() != 0) {
+        std::cerr << "Expected order 1 to fill before order 3 and remove the price level.\n";
+        return false;
+    }
+    return true;
+}
+
 bool testFullBookRejectsLimitBeforeMatching() {
     rialto::Engine engine{1};
     const auto buy = engine.processLimitOrder(1, {1, 0, 100, 10});
@@ -375,9 +407,10 @@ int main() {
     const bool level_update_passed = testCancelRepliesReportRemainingBidQuantity();
     const bool capacity_passed = testCapacityRejectionAllowsRetryAfterCancel();
     const bool pool_fifo_passed = testReusedPoolSlotPreservesFifo();
+    const bool middle_cancel_passed = testPooledFifoAfterMiddleCancel();
     const bool market_at_capacity_passed = testFullBookRejectsLimitBeforeMatching();
     const bool passed = resting_passed && rejection_passed && price_bounds_passed && market_passed && cancellation_passed &&
                         engine_passed && command_passed && level_update_passed && capacity_passed && pool_fifo_passed &&
-                        market_at_capacity_passed;
+                        middle_cancel_passed && market_at_capacity_passed;
     return passed ? 0 : 1;
 }

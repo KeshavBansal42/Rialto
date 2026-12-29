@@ -34,18 +34,38 @@ namespace rialto
     private:
         friend struct OrderBookTestAccess;
 
-        using StoredOrder = std::variant<LimitOrder, OrderPool::SlotIndex>;
-        using OrderList = std::list<StoredOrder>;
+        using OrderList = std::list<LimitOrder>;
+        using OrderHandle = std::variant<OrderList::iterator, OrderPool::SlotIndex>;
 
         struct PriceLevel {
-            OrderList orders;
+            explicit PriceLevel(bool pooled) {
+                if (pooled) {
+                    orders.emplace<OrderPool::Fifo>();
+                }
+            }
+
+            bool empty() const {
+                if (const auto* fifo = std::get_if<OrderPool::Fifo>(&orders)) {
+                    return fifo->empty();
+                }
+                return std::get<OrderList>(orders).empty();
+            }
+
+            OrderHandle front() {
+                if (const auto* fifo = std::get_if<OrderPool::Fifo>(&orders)) {
+                    return fifo->head;
+                }
+                return std::get<OrderList>(orders).begin();
+            }
+
+            std::variant<OrderList, OrderPool::Fifo> orders;
             std::uint64_t total_quantity = 0;
         };
 
         struct OrderLocation {
             Side side;
             Price price;
-            OrderList::iterator order_it;
+            OrderHandle handle;
         };
 
         std::map<Price, PriceLevel> asks_;
@@ -58,48 +78,52 @@ namespace rialto
 
         std::optional<OrderPool> order_pool_;
 
-        const LimitOrder& orderAt(const StoredOrder& entry) const {
-            if (const auto* index = std::get_if<OrderPool::SlotIndex>(&entry)) {
+        const LimitOrder& orderAt(const OrderHandle& handle) const {
+            if (const auto* index = std::get_if<OrderPool::SlotIndex>(&handle)) {
                 return *order_pool_->get(*index);
             }
-            return std::get<LimitOrder>(entry);
+            return *std::get<OrderList::iterator>(handle);
         }
 
-        LimitOrder& orderAt(StoredOrder& entry) {
-            if (const auto* index = std::get_if<OrderPool::SlotIndex>(&entry)) {
+        LimitOrder& orderAt(const OrderHandle& handle) {
+            if (const auto* index = std::get_if<OrderPool::SlotIndex>(&handle)) {
                 return *order_pool_->get(*index);
             }
-            return std::get<LimitOrder>(entry);
+            return *std::get<OrderList::iterator>(handle);
         }
 
-        void eraseOrder(PriceLevel& level, OrderList::iterator order_it) {
-            const auto* slot = std::get_if<OrderPool::SlotIndex>(&*order_it);
-            const auto index = slot ? std::optional{*slot} : std::nullopt;
-            level.orders.erase(order_it);
-            if (index) {
-                (void)order_pool_->release(*index);
+        void eraseOrder(PriceLevel& level, const OrderHandle& handle) {
+            if (const auto* index = std::get_if<OrderPool::SlotIndex>(&handle)) {
+                order_pool_->erase(std::get<OrderPool::Fifo>(level.orders), *index);
+            } else {
+                std::get<OrderList>(level.orders).erase(std::get<OrderList::iterator>(handle));
             }
         }
 
         void appendOrder(auto& levels, const LimitOrder& order) {
-            auto [level_it, created] = levels.try_emplace(order.price);
+            auto [level_it, created] = levels.try_emplace(order.price, order_pool_.has_value());
             auto& level = level_it->second;
-            auto order_it = level.orders.end();
             try {
-                order_it = level.orders.insert(level.orders.end(), order);
-                order_index_.emplace(order.key, OrderLocation{order.side, order.price, order_it});
-            } catch (...) {
-                if (order_it != level.orders.end()) {
-                    level.orders.erase(order_it);
+                auto location = order_index_.try_emplace(order.key, OrderLocation{order.side, order.price, {}}).first;
+                if (auto* fifo = std::get_if<OrderPool::Fifo>(&level.orders)) {
+                    // Capacity was checked before insertion. Taking and linking a slot cannot allocate.
+                    const auto slot = *order_pool_->tryStore(order);
+                    location->second.handle = slot;
+                    order_pool_->linkBack(*fifo, slot);
+                } else {
+                    auto& orders = std::get<OrderList>(level.orders);
+                    try {
+                        location->second.handle = orders.insert(orders.end(), order);
+                    } catch (...) {
+                        order_index_.erase(location);
+                        throw;
+                    }
                 }
+            } catch (...) {
                 if (created) {
                     levels.erase(level_it);
                 }
                 throw;
-            }
-            // All allocating insertions succeeded. Capacity was checked before appending.
-            if (order_pool_) {
-                *order_it = *order_pool_->tryStore(order);
             }
             level.total_quantity += order.quantity;
         }
@@ -115,7 +139,8 @@ namespace rialto
             }
 
             PriceLevel& level = level_it->second;
-            LimitOrder& resting_sell = orderAt(level.orders.front());
+            const auto first = level.front();
+            LimitOrder& resting_sell = orderAt(first);
             const Quantity fill_quantity = std::min(quantity, resting_sell.quantity);
             if (fill_quantity == 0) {
                 return std::nullopt;
@@ -136,8 +161,8 @@ namespace rialto
 
             if (resting_sell.quantity == 0) {
                 order_index_.erase(trade.sell_key);
-                eraseOrder(level, level.orders.begin());
-                if (level.orders.empty()) {
+                eraseOrder(level, first);
+                if (level.empty()) {
                     asks_.erase(level_it);
                 }
             }
@@ -156,7 +181,8 @@ namespace rialto
             }
 
             PriceLevel& level = level_it->second;
-            LimitOrder& resting_buy = orderAt(level.orders.front());
+            const auto first = level.front();
+            LimitOrder& resting_buy = orderAt(first);
             const Quantity fill_quantity = std::min(quantity, resting_buy.quantity);
             if (fill_quantity == 0) {
                 return std::nullopt;
@@ -177,8 +203,8 @@ namespace rialto
 
             if (resting_buy.quantity == 0) {
                 order_index_.erase(trade.buy_key);
-                eraseOrder(level, level.orders.begin());
-                if (level.orders.empty()) {
+                eraseOrder(level, first);
+                if (level.empty()) {
                     bids_.erase(level_it);
                 }
             }
@@ -302,10 +328,10 @@ namespace rialto
 
                 PriceLevel& level = (*level_it).second;
 
-                level.total_quantity -= orderAt(*location.order_it).quantity;
+                level.total_quantity -= orderAt(location.handle).quantity;
                 order_index_.erase(location_it);
-                eraseOrder(level, location.order_it);
-                if(level.orders.empty()) levels.erase(level_it);
+                eraseOrder(level, location.handle);
+                if(level.empty()) levels.erase(level_it);
 
                 return true;
             };
@@ -331,7 +357,7 @@ namespace rialto
             if (location == order_index_.end()) {
                 return std::nullopt;
             }
-            return orderAt(*location->second.order_it);
+            return orderAt(location->second.handle);
         }
 
         bool wouldCross(const LimitOrder& order) const {

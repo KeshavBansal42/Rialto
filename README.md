@@ -117,6 +117,34 @@ Each row shows the medians of three trials per version.
 
 The benchmark showed no repeatable speedup. Wall and CPU time moved in opposite directions when the run order changed. Context switches changed by less than 1% in every pass. Every trial ended with an empty book.
 
+## Release capped order-book benchmark
+
+Compared the engine before order-pool integration (`788b42c`) with the pooled engine (`5bde99f`) using the same benchmark source from `097dd2c`. Both builds used GCC 13.3.0 with `-O3 -DNDEBUG` on an AMD Ryzen 7 6800H running Linux x86-64.
+
+Each cycle cancelled the oldest bid and placed a new bid for 10 units at 100 ticks, keeping 1,024 bids resting at the same price between cycles. Each trial warmed up for 100,000 cycles, then timed 1,000,000 cycles starting from a freshly filled book. The benchmark verified that the book still held 1,024 bids totaling 10,240 units. Both versions ran eight trials pinned to CPU 8, alternating which version ran first.
+
+| Order storage | Median time for 1,000,000 cycles (ms) | Median cycles/s |
+| --- | ---: | ---: |
+| Before pool integration | 60.43 | 16,548,659 |
+| With the order pool | 71.24 | 14,037,668 |
+
+The order pool had **15.2% lower throughput** on this workload. The price-level FIFOs still allocate list nodes for resting orders. The pooled result serves as the baseline for measuring FIFO links stored in the pool slots.
+
+To reproduce the comparison, build the same benchmark against each revision's headers. Run each binary eight times on the same available CPU, alternating which version runs first.
+
+```sh
+bench_dir=$(mktemp -d)
+git show 097dd2c:benchmarks/capped_order_book_bench.cpp > "$bench_dir/bench.cpp"
+for revision in 788b42c 5bde99f; do
+    mkdir "$bench_dir/$revision"
+    git archive "$revision" include | tar -x -C "$bench_dir/$revision"
+    c++ -std=gnu++20 -O3 -DNDEBUG -I"$bench_dir/$revision/include" \
+        "$bench_dir/bench.cpp" -o "$bench_dir/$revision/bench"
+done
+taskset -c 8 "$bench_dir/788b42c/bench"
+taskset -c 8 "$bench_dir/5bde99f/bench"
+```
+
 ## Reproduce the single-client benchmark
 
 Build and launch the server from the repository root at the revision you want to measure.

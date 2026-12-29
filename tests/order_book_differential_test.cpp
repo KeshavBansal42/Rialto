@@ -6,6 +6,7 @@
 #include <optional>
 #include <random>
 #include <unordered_map>
+#include <variant>
 #include <vector>
 
 #include "rialto/book.hpp"
@@ -23,16 +24,15 @@ struct OrderBookTestAccess {
         std::size_t index = 0;
         const auto matches_levels = [&](const auto& levels, Side side) {
             for (const auto& [price, level] : levels) {
-                if (level.orders.empty()) {
+                if (level.empty()) {
                     return false;
                 }
 
                 std::uint64_t total = 0;
-                for (const auto& entry : level.orders) {
+                const auto matches_order = [&](const LimitOrder& order) {
                     if (index == expected.size()) {
                         return false;
                     }
-                    const auto& order = book.orderAt(entry);
                     const auto& expected_order = expected[index++];
                     if (order.key != expected_order.key || order.side != side ||
                         order.side != expected_order.side || order.price != price ||
@@ -42,10 +42,36 @@ struct OrderBookTestAccess {
                     }
                     const auto location = book.order_index_.find(order.key);
                     if (location == book.order_index_.end() || location->second.side != side ||
-                        location->second.price != price) {
+                        location->second.price != price || &book.orderAt(location->second.handle) != &order) {
                         return false;
                     }
                     total += order.quantity;
+                    return true;
+                };
+
+                if (const auto* fifo = std::get_if<OrderPool::Fifo>(&level.orders)) {
+                    auto previous = OrderPool::no_slot;
+                    for (auto slot = fifo->head; slot != OrderPool::no_slot;) {
+                        const auto* order = book.order_pool_->get(slot);
+                        if (!order || !matches_order(*order)) {
+                            return false;
+                        }
+                        const auto& links = book.order_pool_->slots_[slot];
+                        if (links.previous != previous) {
+                            return false;
+                        }
+                        previous = slot;
+                        slot = links.next;
+                    }
+                    if (fifo->tail != previous) {
+                        return false;
+                    }
+                } else {
+                    for (const auto& order : std::get<OrderBook::OrderList>(level.orders)) {
+                        if (!matches_order(order)) {
+                            return false;
+                        }
+                    }
                 }
 
                 if (total != level.total_quantity) {
