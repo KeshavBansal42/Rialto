@@ -1,3 +1,4 @@
+#include "fixed_rate_client.hpp"
 #include "interactive_client.hpp"
 #include "round_trip_stats.hpp"
 #include "socket_fd.hpp"
@@ -29,7 +30,8 @@ namespace {
 
 void printUsage(std::ostream& output) {
     output << "Usage: rialto_client [quantity [sample_count]]\n"
-              "       rialto_client --interactive [--tick-size-cents <cents>]\n";
+              "       rialto_client --interactive [--tick-size-cents <cents>]\n"
+              "       rialto_client --fixed-rate <interval-us> <order-count>\n";
 }
 
 std::optional<std::span<const std::uint8_t>> receiveFrame(
@@ -178,7 +180,8 @@ int main(int argc, char* argv[]) {
         return 0;
     }
     const bool interactive = first_argument == "--interactive";
-    if ((!interactive && argc > 3) ||
+    const bool fixed_rate = first_argument == "--fixed-rate";
+    if ((fixed_rate && argc != 4) || (!interactive && !fixed_rate && argc > 3) ||
         (interactive && argc != 2 && (argc != 4 || std::string_view(argv[2]) != "--tick-size-cents"))) {
         printUsage(std::cerr);
         return 1;
@@ -195,12 +198,18 @@ int main(int argc, char* argv[]) {
     }
 
     std::uint32_t quantity = 10;
-    if (!interactive && argc >= 2 && !parseUnsigned(first_argument, quantity)) {
+    if (!interactive && !fixed_rate && argc >= 2 && !parseUnsigned(first_argument, quantity)) {
         std::cerr << "Quantity must be a 32-bit unsigned integer.\n";
         return 1;
     }
 
     std::uint32_t sample_count = 1;
+    std::uint32_t interval_us = 0;
+    if (fixed_rate && (!parseUnsigned(argv[2], interval_us) || interval_us == 0 ||
+                       !parseUnsigned(argv[3], sample_count) || sample_count == 0)) {
+        std::cerr << "Fixed-rate interval and order count must be positive 32-bit unsigned integers.\n";
+        return 1;
+    }
     if (!interactive && argc == 3 && (!parseUnsigned(argv[2], sample_count) || sample_count == 0)) {
         std::cerr << "Sample count must be a positive 32-bit unsigned integer.\n";
         return 1;
@@ -239,6 +248,10 @@ int main(int argc, char* argv[]) {
     std::cout << "Client ID: " << *client_id << '\n';
     if (interactive) {
         return rialto::runInteractiveClient(client_socket.get(), buffer, tick_size_cents);
+    }
+    if (fixed_rate) {
+        return rialto::runFixedRateClient(client_socket.get(), buffer, std::chrono::microseconds{interval_us},
+                                          sample_count);
     }
 
     std::vector<std::chrono::microseconds> samples;

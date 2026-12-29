@@ -27,7 +27,7 @@ target_compile_features(rialto_server PRIVATE cxx_std_20)
 target_include_directories(rialto_server PRIVATE include)
 target_link_libraries(rialto_server PRIVATE Threads::Threads)
 
-add_executable(rialto_client apps/rialto_client.cpp apps/interactive_client.cpp)
+add_executable(rialto_client apps/rialto_client.cpp apps/interactive_client.cpp apps/fixed_rate_client.cpp)
 target_compile_features(rialto_client PRIVATE cxx_std_20)
 target_include_directories(rialto_client PRIVATE include)
 
@@ -214,8 +214,14 @@ if(BUILD_TESTING)
 
     add_test(NAME interactive_client_test COMMAND interactive_client_test
              $<TARGET_FILE:rialto_server> $<TARGET_FILE:rialto_client>)
+    add_executable(fixed_rate_client_test tests/fixed_rate_client_test.cpp)
+    target_compile_features(fixed_rate_client_test PRIVATE cxx_std_20)
+    target_include_directories(fixed_rate_client_test PRIVATE include apps)
+    add_dependencies(fixed_rate_client_test rialto_client)
+    add_test(NAME fixed_rate_client_test COMMAND fixed_rate_client_test $<TARGET_FILE:rialto_client>)
+
     set_tests_properties(server_shutdown_test server_spsc_shutdown_test server_journal_test replay_cli_test server_stress_test
                          server_spsc_pipeline_test server_snapshot_test server_market_level_test server_limit_level_test
-                         server_slow_subscriber_test interactive_client_test
+                         server_slow_subscriber_test interactive_client_test fixed_rate_client_test
                          PROPERTIES TIMEOUT 15 RESOURCE_LOCK rialto_port_9000)
 endif()
