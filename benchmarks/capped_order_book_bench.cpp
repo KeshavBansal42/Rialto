@@ -3,6 +3,7 @@
 #include <iomanip>
 #include <iostream>
 #include <optional>
+#include <ratio>
 #include <span>
 #include <variant>
 #include <vector>
@@ -24,6 +25,12 @@ struct Cycle {
     rialto::NewLimitFields buy;
 };
 
+struct Timings {
+    std::chrono::duration<double> setup;
+    std::chrono::duration<double> initial_fill;
+    std::chrono::duration<double> cycles;
+};
+
 std::vector<Cycle> makeWorkload() {
     std::vector<Cycle> workload;
     workload.reserve(measured_cycles);
@@ -39,15 +46,18 @@ bool placeBuy(rialto::Engine& engine, const rialto::NewLimitFields& buy) {
     return accepted && accepted->resting && accepted->resting->quantity == quantity;
 }
 
-std::optional<double> run(std::span<const Cycle> workload) {
+std::optional<Timings> run(std::span<const Cycle> workload) {
+    using Clock = std::chrono::steady_clock;
+    const auto setup_start = Clock::now();
     rialto::Engine engine{capacity};
+    const auto fill_start = Clock::now();
     for (rialto::OrderId id = 1; id <= capacity; ++id) {
         if (!placeBuy(engine, {id, 0, price_ticks, quantity})) {
             return std::nullopt;
         }
     }
 
-    const auto start = std::chrono::steady_clock::now();
+    const auto cycles_start = Clock::now();
     for (const auto& cycle : workload) {
         const auto result = engine.processCancelOrder(cycle.cancel);
         const auto* cancelled = std::get_if<rialto::AcceptedCancelOrder>(&result);
@@ -55,13 +65,13 @@ std::optional<double> run(std::span<const Cycle> workload) {
             return std::nullopt;
         }
     }
-    const auto finish = std::chrono::steady_clock::now();
+    const auto finish = Clock::now();
 
     const rialto::BookSnapshot expected_book{{{price_ticks, capacity * quantity}}, {}};
     if (engine.restingOrderCount() != capacity || engine.snapshot(2) != expected_book) {
         return std::nullopt;
     }
-    return std::chrono::duration<double>(finish - start).count();
+    return Timings{fill_start - setup_start, cycles_start - fill_start, finish - cycles_start};
 }
 
 } // namespace
@@ -72,18 +82,24 @@ int main() {
         std::cerr << "Warm-up failed to complete all cycles and leave a full book.\n";
         return 1;
     }
-    const auto seconds = run(workload);
-    if (!seconds || *seconds <= 0.0) {
+    const auto timings = run(workload);
+    if (!timings || timings->cycles.count() <= 0.0) {
         std::cerr << "Timed run failed to complete all cycles and leave a full book.\n";
         return 1;
     }
 
+    using Microseconds = std::chrono::duration<double, std::micro>;
     std::cout << "Capacity: " << capacity << '\n'
               << "Warm-up cycles: " << warmup_cycles << '\n'
               << "Measured cycles: " << workload.size() << '\n'
-              << std::fixed << std::setprecision(6)
-              << "Elapsed seconds: " << *seconds << '\n'
+              << std::fixed << std::setprecision(3)
+              << "Book setup microseconds: " << Microseconds(timings->setup).count() << '\n'
+              << "Initial fill microseconds: " << Microseconds(timings->initial_fill).count() << '\n'
+              << "Setup and initial fill microseconds: " << Microseconds(timings->setup + timings->initial_fill).count()
+              << '\n'
+              << std::setprecision(6)
+              << "Elapsed seconds: " << timings->cycles.count() << '\n'
               << std::setprecision(0)
-              << "Cycles per second: " << static_cast<double>(workload.size()) / *seconds << '\n';
+              << "Cycles per second: " << static_cast<double>(workload.size()) / timings->cycles.count() << '\n';
     return 0;
 }

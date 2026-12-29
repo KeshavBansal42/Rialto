@@ -233,6 +233,9 @@ namespace rialto
         explicit OrderBook(std::optional<std::size_t> resting_order_limit) {
             if (resting_order_limit) {
                 order_pool_.emplace(*resting_order_limit);
+                if (*resting_order_limit > 0) {
+                    order_index_.reserve(*resting_order_limit);
+                }
             }
         }
 

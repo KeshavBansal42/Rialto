@@ -13,7 +13,7 @@ namespace rialto::journal {
 
 enum class JournalReplayStatus {
     Complete,
-    OrderPoolAllocationFailed,
+    CappedBookAllocationFailed,
     TruncatedTail,
     InvalidHeader,
     InvalidRecord,
@@ -35,7 +35,7 @@ struct JournalReplayResult {
     try {
         engine.emplace(reader.restingOrderLimit(), reader.priceBounds());
     } catch (const std::bad_alloc&) {
-        return {JournalReplayStatus::OrderPoolAllocationFailed, std::nullopt};
+        return {JournalReplayStatus::CappedBookAllocationFailed, std::nullopt};
     }
     std::optional<std::uint64_t> last_sequence;
 

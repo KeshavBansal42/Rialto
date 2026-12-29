@@ -820,8 +820,8 @@ int main(int argc, char* argv[]) {
     }
     worker.join();
     const auto result = worker_status.load(std::memory_order_relaxed);
-    if (result == rialto::EngineWorkerStatus::OrderPoolAllocationFailed) {
-        std::cerr << "Could not allocate the configured resting-order pool.\n";
+    if (result == rialto::EngineWorkerStatus::CappedBookAllocationFailed) {
+        std::cerr << "Could not allocate the configured capped order book.\n";
     } else if (result == rialto::EngineWorkerStatus::JournalAppendFailed) {
         std::cerr << "Could not append a command to journal " << journal_path << ".\n";
     } else if (result == rialto::EngineWorkerStatus::JournalCloseFailed) {

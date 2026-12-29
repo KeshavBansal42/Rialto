@@ -15,6 +15,10 @@
 namespace rialto {
 
 struct OrderBookTestAccess {
+    static std::size_t orderIndexBucketCount(const OrderBook& book) {
+        return book.order_index_.bucket_count();
+    }
+
     static bool matchesRestingOrders(const OrderBook& book,
                                     const std::vector<LimitOrder>& expected) {
         if (book.order_index_.size() != expected.size()) {
@@ -453,6 +457,23 @@ bool commandMatchesReference(const Command& command, rialto::OrderBook& book,
     return sameResult(actual, expected) && order.quantity == expected_remaining;
 }
 
+bool testCappedIndexKeepsBucketCount() {
+    constexpr std::size_t capacity = 1'024;
+    rialto::OrderBook book{capacity};
+    const auto initial_buckets = rialto::OrderBookTestAccess::orderIndexBucketCount(book);
+    for (rialto::OrderId id = 1; id <= capacity; ++id) {
+        if (!book.addOrder({{1, id}, rialto::Side::Buy, 100, 10})) {
+            std::cerr << "Expected order " << id << " to fit within the book's capacity.\n";
+            return false;
+        }
+        if (rialto::OrderBookTestAccess::orderIndexBucketCount(book) != initial_buckets) {
+            std::cerr << "Expected the order ID index to keep its bucket count after inserting order " << id << ".\n";
+            return false;
+        }
+    }
+    return book.atCapacity() && book.restingOrderCount() == capacity;
+}
+
 bool testSeededCommandSequence(bool use_pool) {
     constexpr std::uint32_t seed = 0x5249414c;
     constexpr std::size_t command_count = 10'000;
@@ -490,9 +511,10 @@ int main() {
     const bool reference_ask_passed = testCrossingAskAgainstReference();
     const bool reference_buy_fill_passed = testBuyFillAgainstReference();
     const bool reference_sweep_passed = testLimitBuySweepAgainstReference();
+    const bool bucket_count_passed = testCappedIndexKeepsBucketCount();
     const bool seeded_sequence_passed = testSeededCommandSequence(false);
     const bool pooled_sequence_passed = testSeededCommandSequence(true);
-    if (!reference_ask_passed || !reference_buy_fill_passed || !reference_sweep_passed ||
+    if (!reference_ask_passed || !reference_buy_fill_passed || !reference_sweep_passed || !bucket_count_passed ||
         !seeded_sequence_passed || !pooled_sequence_passed) {
         return 1;
     }

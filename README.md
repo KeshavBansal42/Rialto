@@ -128,7 +128,7 @@ Each cycle cancelled the oldest bid and placed a new bid for 10 units at 100 tic
 | Before pool integration | 60.43 | 16,548,659 |
 | With the order pool | 71.24 | 14,037,668 |
 
-The order pool had **15.2% lower throughput** on this workload. The price-level FIFOs still allocate list nodes for resting orders. The pooled result serves as the baseline for measuring FIFO links stored in the pool slots.
+The order pool had **15.2% lower throughput** on this workload. That version still allocated a list node for each resting order.
 
 To reproduce the comparison, build the same benchmark against each revision's headers. Run each binary eight times on the same available CPU, alternating which version runs first.
 
@@ -144,6 +144,19 @@ done
 taskset -c 8 "$bench_dir/788b42c/bench"
 taskset -c 8 "$bench_dir/5bde99f/bench"
 ```
+
+### FIFO links in the capped order pool
+
+Reran the pooled book at `097dd2c` alongside the version that stores FIFO links in the slots (`91f39fc`). The comparison used the same Release flags, capacity, workload, and warmup. Both versions ran eight trials pinned to CPU 8, alternating which version ran first.
+
+| Capped FIFO storage | Median time for 1,000,000 cycles (ms) | Median cycles/s |
+| --- | ---: | ---: |
+| Separate list nodes, baseline rerun | 73.18 | 13,665,834 |
+| Links stored in pool slots | 56.49 | 17,703,240 |
+
+Throughput rose from **13.67M to 17.70M cycles/s**, a **29.5% increase** over the baseline rerun. The new result also exceeded the original pooled measurement of 14.04M cycles/s by 26.1%.
+
+To reproduce this comparison, use revisions `097dd2c` and `91f39fc` in the commands above.
 
 ## Reproduce the single-client benchmark
 

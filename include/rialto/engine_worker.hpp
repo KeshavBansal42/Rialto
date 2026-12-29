@@ -15,7 +15,7 @@ namespace rialto {
 
 enum class EngineWorkerStatus {
     Completed,
-    OrderPoolAllocationFailed,
+    CappedBookAllocationFailed,
     ReplyQueueClosed,
     ReplyNotificationFailed,
     JournalAppendFailed,
@@ -37,7 +37,7 @@ EngineWorkerStatus runEngineWorker(BoundedQueue<EngineCommand>& commands, Bounde
     } catch (const std::bad_alloc&) {
         commands.close();
         replies.close();
-        return EngineWorkerStatus::OrderPoolAllocationFailed;
+        return EngineWorkerStatus::CappedBookAllocationFailed;
     }
     auto status = EngineWorkerStatus::Completed;
     while (const auto command = commands.waitPop()) {
