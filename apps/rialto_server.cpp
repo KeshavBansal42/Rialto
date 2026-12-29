@@ -38,6 +38,7 @@
 #include "rialto/net/codec.hpp"
 #include "rialto/net/event_fd.hpp"
 #include "rialto/net/framing.hpp"
+#include "rialto/spsc_queue.hpp"
 #include "rialto/types.hpp"
 
 namespace {
@@ -402,7 +403,8 @@ void sendEngineReply(Clients& clients, const rialto::EngineReply& reply, std::ui
 
 enum class ReceiveStatus { Finished, QueueFull };
 
-ReceiveStatus receiveRequests(Clients& clients, rialto::BoundedQueue<rialto::EngineCommand>& commands,
+template <typename CommandQueue>
+ReceiveStatus receiveRequests(Clients& clients, CommandQueue& commands,
                               rialto::ClientId client_id, std::uint64_t& command_sequence) {
     std::array<std::uint8_t, 256> incoming;
     bool read_once = false;
@@ -489,7 +491,8 @@ ReceiveStatus receiveRequests(Clients& clients, rialto::BoundedQueue<rialto::Eng
     }
 }
 
-void resumePausedReaders(Clients& clients, rialto::BoundedQueue<rialto::EngineCommand>& commands,
+template <typename CommandQueue>
+void resumePausedReaders(Clients& clients, CommandQueue& commands,
                          std::uint64_t& command_sequence) {
     while (!clients.paused_readers.empty()) {
         const auto client_id = clients.paused_readers.front();
@@ -537,8 +540,8 @@ void stopClientReads(Clients& clients) {
     }
 }
 
-int runGateway(rialto::SocketFd listener, int epoll_fd, int reply_event_fd, int shutdown_fd,
-               rialto::BoundedQueue<rialto::EngineCommand>& commands,
+template <typename CommandQueue>
+int runGateway(rialto::SocketFd listener, int epoll_fd, int reply_event_fd, int shutdown_fd, CommandQueue& commands,
                rialto::BoundedQueue<rialto::EngineReply>& replies,
                const std::atomic<rialto::EngineWorkerStatus>& worker_status) {
     Clients clients{epoll_fd, {}, {}};
@@ -667,7 +670,7 @@ int runGateway(rialto::SocketFd listener, int epoll_fd, int reply_event_fd, int 
 
 int main(int argc, char* argv[]) {
     constexpr std::string_view usage = "Usage: rialto_server [--journal <path>] [--max-resting-orders <count>] "
-                                       "[--min-price <ticks>] [--max-price <ticks>]\n";
+                                       "[--min-price <ticks>] [--max-price <ticks>] [--spsc-commands]\n";
     if (argc == 2 && std::string_view(argv[1]) == "--help") {
         std::cout << usage;
         return 0;
@@ -676,15 +679,20 @@ int main(int argc, char* argv[]) {
     std::optional<std::size_t> resting_order_limit;
     std::optional<rialto::Price> min_price;
     std::optional<rialto::Price> max_price;
-    for (int index = 1; index < argc; index += 2) {
-        if (index + 1 == argc) {
+    bool use_spsc_commands = false;
+    for (int index = 1; index < argc; ++index) {
+        const std::string_view option = argv[index];
+        if (option == "--spsc-commands" && !use_spsc_commands) {
+            use_spsc_commands = true;
+            continue;
+        }
+        if (++index == argc) {
             std::cerr << usage;
             return 1;
         }
-        const std::string_view option = argv[index];
-        const std::string_view value = argv[index + 1];
+        const std::string_view value = argv[index];
         if (option == "--journal" && !journal_path && !value.empty()) {
-            journal_path = argv[index + 1];
+            journal_path = argv[index];
         } else if (option == "--max-resting-orders" && !resting_order_limit) {
             std::size_t limit = 0;
             const auto* end = value.data() + value.size();
@@ -791,41 +799,49 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    rialto::BoundedQueue<rialto::EngineCommand> commands(command_queue_capacity);
-    rialto::BoundedQueue<rialto::EngineReply> replies(reply_queue_capacity);
-    std::atomic worker_status{rialto::EngineWorkerStatus::Completed};
-    std::thread worker([&commands, &replies, &reply_event, &worker_status,
-                        writer = std::move(journal_writer), resting_order_limit, price_bounds]() mutable {
-        const auto notify_gateway = [&reply_event] {
-            if (!rialto::net::signalEventFd(reply_event.get())) {
-                std::perror("eventfd_write");
-                return false;
+    const auto serve = [&](auto& commands) {
+        rialto::BoundedQueue<rialto::EngineReply> replies(reply_queue_capacity);
+        std::atomic worker_status{rialto::EngineWorkerStatus::Completed};
+        std::thread worker([&commands, &replies, &reply_event, &worker_status,
+                            writer = std::move(journal_writer), resting_order_limit, price_bounds]() mutable {
+            const auto notify_gateway = [&reply_event] {
+                if (!rialto::net::signalEventFd(reply_event.get())) {
+                    std::perror("eventfd_write");
+                    return false;
+                }
+                return true;
+            };
+            const auto status = rialto::runEngineWorker(commands, replies, notify_gateway, std::move(writer),
+                                                        resting_order_limit, price_bounds);
+            if (status != rialto::EngineWorkerStatus::Completed) {
+                worker_status.store(status, std::memory_order_release);
+                notify_gateway();
             }
-            return true;
-        };
-        const auto status = rialto::runEngineWorker(commands, replies, notify_gateway, std::move(writer),
-                                                    resting_order_limit, price_bounds);
-        if (status != rialto::EngineWorkerStatus::Completed) {
-            worker_status.store(status, std::memory_order_release);
-            notify_gateway();
-        }
-    });
+        });
 
-    std::cout << "Listening on 127.0.0.1:" << port << std::endl;
-    const int status = runGateway(std::move(listener), epoll_fd.get(), reply_event.get(), shutdown_event.get(),
-                                  commands, replies, worker_status);
-    commands.close();
-    // Keep making room for replies until the worker has drained accepted commands.
-    while (replies.waitPop()) {
+        std::cout << "Listening on 127.0.0.1:" << port << std::endl;
+        const int status = runGateway(std::move(listener), epoll_fd.get(), reply_event.get(), shutdown_event.get(),
+                                      commands, replies, worker_status);
+        commands.close();
+        // Keep making room for replies until the worker has drained accepted commands.
+        while (replies.waitPop()) {
+        }
+        worker.join();
+        const auto result = worker_status.load(std::memory_order_relaxed);
+        if (result == rialto::EngineWorkerStatus::CappedBookAllocationFailed) {
+            std::cerr << "Could not allocate the configured capped order book.\n";
+        } else if (result == rialto::EngineWorkerStatus::JournalAppendFailed) {
+            std::cerr << "Could not append a command to journal " << journal_path << ".\n";
+        } else if (result == rialto::EngineWorkerStatus::JournalCloseFailed) {
+            std::cerr << "Could not flush and close journal " << journal_path << ".\n";
+        }
+        return result == rialto::EngineWorkerStatus::Completed ? status : 1;
+    };
+
+    if (use_spsc_commands) {
+        rialto::SpscQueue<rialto::EngineCommand> commands(command_queue_capacity);
+        return serve(commands);
     }
-    worker.join();
-    const auto result = worker_status.load(std::memory_order_relaxed);
-    if (result == rialto::EngineWorkerStatus::CappedBookAllocationFailed) {
-        std::cerr << "Could not allocate the configured capped order book.\n";
-    } else if (result == rialto::EngineWorkerStatus::JournalAppendFailed) {
-        std::cerr << "Could not append a command to journal " << journal_path << ".\n";
-    } else if (result == rialto::EngineWorkerStatus::JournalCloseFailed) {
-        std::cerr << "Could not flush and close journal " << journal_path << ".\n";
-    }
-    return result == rialto::EngineWorkerStatus::Completed ? status : 1;
+    rialto::BoundedQueue<rialto::EngineCommand> commands(command_queue_capacity);
+    return serve(commands);
 }

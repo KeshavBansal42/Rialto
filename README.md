@@ -12,6 +12,8 @@ cmake --build build --target rialto_server rialto_client
 ./build/rialto_server
 ```
 
+Run `./build/rialto_server --spsc-commands` to use the single-producer, single-consumer queue for commands sent from the gateway to the engine worker.
+
 In a second terminal, run `./build/rialto_client --interactive`.
 
 Add `--tick-size-cents 5` to display prices in dollars. For example, a bid at 101 ticks displays as `$5.05`. Enter order prices in ticks.
