@@ -82,6 +82,11 @@ if(BUILD_TESTING)
 
     add_test(NAME engine_test COMMAND engine_test)
 
+    add_executable(price_format_test tests/price_format_test.cpp)
+    target_compile_features(price_format_test PRIVATE cxx_std_20)
+    target_include_directories(price_format_test PRIVATE include apps)
+    add_test(NAME price_format_test COMMAND price_format_test)
+
     add_executable(round_trip_stats_test tests/round_trip_stats_test.cpp)
     target_compile_features(round_trip_stats_test PRIVATE cxx_std_20)
     target_include_directories(round_trip_stats_test PRIVATE apps)
