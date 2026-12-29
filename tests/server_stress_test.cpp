@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <iostream>
@@ -19,11 +20,12 @@ namespace {
 using namespace rialto::net;
 constexpr std::uint64_t order_count = 100;
 
+template <std::size_t Count>
 bool sendOrderBurst(int fd, rialto::Quantity quantity) {
     constexpr auto pair_size = detail::new_limit_frame_size + detail::cancel_frame_size;
-    std::array<std::uint8_t, order_count * pair_size> burst;
+    std::array<std::uint8_t, Count * pair_size> burst;
     auto position = burst.begin();
-    for (std::uint64_t order_id = 1; order_id <= order_count; ++order_id) {
+    for (std::uint64_t order_id = 1; order_id <= Count; ++order_id) {
         const auto buy = encodeNewLimit(order_id, 0, 100, quantity);
         const auto cancel = encodeCancel(order_id);
         position = std::copy(buy.begin(), buy.end(), position);
@@ -90,9 +92,55 @@ bool verifyOrderReplies(int fd, rialto::ClientId client_id, rialto::Quantity qua
     return true;
 }
 
+bool testSpscPipeline(const char* server_path) {
+    using rialto::test::expectBytes;
+    constexpr std::size_t pair_count = 200;
+    constexpr rialto::Quantity quantity = 10;
+
+    rialto::test::ServerProcess server(server_path, false, {"--spsc-commands"});
+    if (!server.waitForStartup()) {
+        std::cerr << "Expected the SPSC server to start.\n";
+        return false;
+    }
+    const auto client = rialto::test::connectClient();
+    const auto fd = client.get();
+    if (fd == -1 || !expectBytes(fd, encodeHello(1)) || !sendOrderBurst<pair_count>(fd, quantity)) {
+        std::cerr << "Expected one client to send all 200 buy/cancel pairs before reading order replies.\n";
+        return false;
+    }
+
+    for (std::uint64_t order_id = 1; order_id <= pair_count; ++order_id) {
+        const auto buy_command = 2 * order_id - 1;
+        // The buy and cancel each advance the event sequence with a market-data update.
+        const auto accepted_event = 5 * (order_id - 1) + 1;
+        if (!expectBytes(fd, encodeAccepted(buy_command, accepted_event, order_id)) ||
+            !expectBytes(fd, encodeRested(buy_command, accepted_event + 1, order_id, quantity)) ||
+            !expectBytes(fd, encodeCancelled(buy_command + 1, accepted_event + 3, order_id, quantity, 6))) {
+            std::cerr << "Expected ACCEPTED, RESTED, and CANCELLED in sequence for order " << order_id << ".\n";
+            return false;
+        }
+    }
+    if (!rialto::test::expectEof(fd)) {
+        std::cerr << "Expected EOF after exactly 600 order replies.\n";
+        return false;
+    }
+    if (!server.interrupt() || !server.waitForSuccessfulExit()) {
+        std::cerr << "Expected the SPSC server to shut down successfully.\n";
+        return false;
+    }
+    if (!server.readOutput().ends_with("Resting orders at disconnect: 0\n")) {
+        std::cerr << "Expected the book to be empty after processing the entire burst.\n";
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
+    if (argc == 3 && std::string_view(argv[2]) == "--spsc-commands") {
+        return testSpscPipeline(argv[1]) ? 0 : 1;
+    }
     if (argc != 2) {
         std::cerr << "Expected the path to rialto_server.\n";
         return 1;
@@ -117,10 +165,10 @@ int main(int argc, char* argv[]) {
     bool first_passed = false;
     std::thread first_client([&] {
         start.arrive_and_wait();
-        first_passed = sendOrderBurst(first.get(), 10) && verifyOrderReplies(first.get(), 1, 10);
+        first_passed = sendOrderBurst<order_count>(first.get(), 10) && verifyOrderReplies(first.get(), 1, 10);
     });
     start.arrive_and_wait();
-    const bool second_passed = sendOrderBurst(second.get(), 20) && verifyOrderReplies(second.get(), 2, 20);
+    const bool second_passed = sendOrderBurst<order_count>(second.get(), 20) && verifyOrderReplies(second.get(), 2, 20);
     first_client.join();
     if (!first_passed || !second_passed) {
         return 1;

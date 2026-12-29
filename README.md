@@ -119,6 +119,19 @@ Each row shows the medians of three trials per version.
 
 The benchmark showed no repeatable speedup. Wall and CPU time moved in opposite directions when the run order changed. Context switches changed by less than 1% in every pass. Every trial ended with an empty book.
 
+## Release TCP benchmark for the SPSC command queue
+
+Compared the default mutex-backed command queue with `--spsc-commands` using the same Release server and client binaries from `b68d812`. The gateway, engine worker, and two clients ran on separate physical cores. Each mode ran three trials with a fresh server, alternating which mode ran first. Each client warmed up with 100 buy/cancel cycles, then completed 1,000 measured cycles of buying 10 units at 100 and cancelling the order.
+
+The table shows medians across the three trials. Client latency covers buy submission through `RESTED`. Wall time runs from launching the two measured clients until both exit, including the cancels. Combined throughput counts 2,000 completed cycles per trial. Every trial ended with an empty book.
+
+| Command queue | Client 1 p50 / p95 (µs) | Client 2 p50 / p95 (µs) | Wall time (ms) | Combined cycles/s |
+| --- | ---: | ---: | ---: | ---: |
+| Mutex-backed | 27 / 37 | 27 / 36 | 64.13 | 31,186 |
+| SPSC | 28 / 40 | 28 / 37 | 64.85 | 30,838 |
+
+The SPSC command queue showed **no consistent speedup**. Median combined throughput was **1.1% lower**, and the faster mode varied across trials.
+
 ## Release capped order-book benchmark
 
 Compared the engine before order-pool integration (`788b42c`) with the pooled engine (`5bde99f`) using the same benchmark source from `097dd2c`. Both builds used GCC 13.3.0 with `-O3 -DNDEBUG` on an AMD Ryzen 7 6800H running Linux x86-64.
