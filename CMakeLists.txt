@@ -40,6 +40,11 @@ if(BUILD_TESTING)
 
     add_test(NAME order_book_test COMMAND order_book_test)
 
+    add_executable(order_pool_test tests/order_pool_test.cpp)
+    target_compile_features(order_pool_test PRIVATE cxx_std_20)
+    target_include_directories(order_pool_test PRIVATE include)
+    add_test(NAME order_pool_test COMMAND order_pool_test)
+
     add_executable(order_book_differential_test tests/order_book_differential_test.cpp)
     target_compile_features(order_book_differential_test PRIVATE cxx_std_20)
     target_include_directories(order_book_differential_test PRIVATE include)
