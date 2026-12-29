@@ -28,10 +28,11 @@ struct OrderBookTestAccess {
                 }
 
                 std::uint64_t total = 0;
-                for (const auto& order : level.orders) {
+                for (const auto& entry : level.orders) {
                     if (index == expected.size()) {
                         return false;
                     }
+                    const auto& order = book.orderAt(entry);
                     const auto& expected_order = expected[index++];
                     if (order.key != expected_order.key || order.side != side ||
                         order.side != expected_order.side || order.price != price ||
@@ -426,12 +427,14 @@ bool commandMatchesReference(const Command& command, rialto::OrderBook& book,
     return sameResult(actual, expected) && order.quantity == expected_remaining;
 }
 
-bool testSeededCommandSequence() {
+bool testSeededCommandSequence(bool use_pool) {
     constexpr std::uint32_t seed = 0x5249414c;
     constexpr std::size_t command_count = 10'000;
     std::mt19937 random{seed};
     ClientSequences client_sequences{};
-    rialto::OrderBook book;
+    // At most one order can rest per command, so the pool cannot fill in this comparison.
+    const auto capacity = use_pool ? std::optional{command_count} : std::nullopt;
+    rialto::OrderBook book{capacity};
     ReferenceBook reference;
 
     for (std::size_t step = 1; step <= command_count; ++step) {
@@ -451,7 +454,7 @@ bool testSeededCommandSequence() {
     }
 
     std::cout << "Differential test passed for " << command_count << " commands with seed "
-              << seed << ".\n";
+              << seed << (use_pool ? " using the order pool.\n" : ".\n");
     return true;
 }
 
@@ -461,9 +464,10 @@ int main() {
     const bool reference_ask_passed = testCrossingAskAgainstReference();
     const bool reference_buy_fill_passed = testBuyFillAgainstReference();
     const bool reference_sweep_passed = testLimitBuySweepAgainstReference();
-    const bool seeded_sequence_passed = testSeededCommandSequence();
+    const bool seeded_sequence_passed = testSeededCommandSequence(false);
+    const bool pooled_sequence_passed = testSeededCommandSequence(true);
     if (!reference_ask_passed || !reference_buy_fill_passed || !reference_sweep_passed ||
-        !seeded_sequence_passed) {
+        !seeded_sequence_passed || !pooled_sequence_passed) {
         return 1;
     }
     return 0;

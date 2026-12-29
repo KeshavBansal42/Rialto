@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <new>
 #include <optional>
 
 #include "rialto/engine.hpp"
@@ -12,6 +13,7 @@ namespace rialto::journal {
 
 enum class JournalReplayStatus {
     Complete,
+    OrderPoolAllocationFailed,
     TruncatedTail,
     InvalidHeader,
     InvalidRecord,
@@ -29,7 +31,12 @@ struct JournalReplayResult {
 [[nodiscard]] inline JournalReplayResult replayJournal(const std::filesystem::path& path,
                                                       const std::function<void(const EngineReply&)>& on_reply = {}) {
     JournalReader reader(path);
-    Engine engine(reader.restingOrderLimit(), reader.priceBounds());
+    std::optional<Engine> engine;
+    try {
+        engine.emplace(reader.restingOrderLimit(), reader.priceBounds());
+    } catch (const std::bad_alloc&) {
+        return {JournalReplayStatus::OrderPoolAllocationFailed, std::nullopt};
+    }
     std::optional<std::uint64_t> last_sequence;
 
     for (;;) {
@@ -41,7 +48,7 @@ struct JournalReplayResult {
                     .status = next.status == JournalReadStatus::EndOfFile ? JournalReplayStatus::Complete
                                                                           : JournalReplayStatus::TruncatedTail,
                     .last_command_sequence = last_sequence,
-                    .book = engine.snapshot(engine.restingOrderCount()),
+                    .book = engine->snapshot(engine->restingOrderCount()),
                 };
             case JournalReadStatus::InvalidHeader:
                 return {JournalReplayStatus::InvalidHeader, last_sequence};
@@ -59,7 +66,7 @@ struct JournalReplayResult {
             return {JournalReplayStatus::NonconsecutiveSequence, last_sequence};
         }
 
-        const auto reply = processEngineCommand(engine, command);
+        const auto reply = processEngineCommand(*engine, command);
         last_sequence = sequence;
         if (on_reply) {
             on_reply(reply);

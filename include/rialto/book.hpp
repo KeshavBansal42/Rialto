@@ -1,5 +1,6 @@
 #pragma once
 
+#include "order_pool.hpp"
 #include "types.hpp"
 #include <cstddef>
 #include <cstdint>
@@ -9,6 +10,7 @@
 #include <unordered_map>
 #include <functional>
 #include <algorithm>
+#include <variant>
 #include <vector>
 
 namespace rialto
@@ -32,15 +34,18 @@ namespace rialto
     private:
         friend struct OrderBookTestAccess;
 
+        using StoredOrder = std::variant<LimitOrder, OrderPool::SlotIndex>;
+        using OrderList = std::list<StoredOrder>;
+
         struct PriceLevel {
-            std::list<LimitOrder> orders;
+            OrderList orders;
             std::uint64_t total_quantity = 0;
         };
 
         struct OrderLocation {
             Side side;
             Price price;
-            std::list<rialto::LimitOrder>::iterator order_it;
+            OrderList::iterator order_it;
         };
 
         std::map<Price, PriceLevel> asks_;
@@ -50,6 +55,54 @@ namespace rialto
         std::unordered_map<OrderKey, OrderLocation, OrderKeyHash> order_index_;
 
         std::map<ClientId, OrderId> last_accepted_id_;
+
+        std::optional<OrderPool> order_pool_;
+
+        const LimitOrder& orderAt(const StoredOrder& entry) const {
+            if (const auto* index = std::get_if<OrderPool::SlotIndex>(&entry)) {
+                return *order_pool_->get(*index);
+            }
+            return std::get<LimitOrder>(entry);
+        }
+
+        LimitOrder& orderAt(StoredOrder& entry) {
+            if (const auto* index = std::get_if<OrderPool::SlotIndex>(&entry)) {
+                return *order_pool_->get(*index);
+            }
+            return std::get<LimitOrder>(entry);
+        }
+
+        void eraseOrder(PriceLevel& level, OrderList::iterator order_it) {
+            const auto* slot = std::get_if<OrderPool::SlotIndex>(&*order_it);
+            const auto index = slot ? std::optional{*slot} : std::nullopt;
+            level.orders.erase(order_it);
+            if (index) {
+                (void)order_pool_->release(*index);
+            }
+        }
+
+        void appendOrder(auto& levels, const LimitOrder& order) {
+            auto [level_it, created] = levels.try_emplace(order.price);
+            auto& level = level_it->second;
+            auto order_it = level.orders.end();
+            try {
+                order_it = level.orders.insert(level.orders.end(), order);
+                order_index_.emplace(order.key, OrderLocation{order.side, order.price, order_it});
+            } catch (...) {
+                if (order_it != level.orders.end()) {
+                    level.orders.erase(order_it);
+                }
+                if (created) {
+                    levels.erase(level_it);
+                }
+                throw;
+            }
+            // All allocating insertions succeeded. Capacity was checked before appending.
+            if (order_pool_) {
+                *order_it = *order_pool_->tryStore(order);
+            }
+            level.total_quantity += order.quantity;
+        }
 
         std::optional<Trade> matchBuyAtBestAsk(const OrderKey& key, Quantity& quantity, std::optional<Price> price) {
             if (quantity == 0 || asks_.empty()) {
@@ -62,7 +115,7 @@ namespace rialto
             }
 
             PriceLevel& level = level_it->second;
-            LimitOrder& resting_sell = level.orders.front();
+            LimitOrder& resting_sell = orderAt(level.orders.front());
             const Quantity fill_quantity = std::min(quantity, resting_sell.quantity);
             if (fill_quantity == 0) {
                 return std::nullopt;
@@ -83,7 +136,7 @@ namespace rialto
 
             if (resting_sell.quantity == 0) {
                 order_index_.erase(trade.sell_key);
-                level.orders.pop_front();
+                eraseOrder(level, level.orders.begin());
                 if (level.orders.empty()) {
                     asks_.erase(level_it);
                 }
@@ -103,7 +156,7 @@ namespace rialto
             }
 
             PriceLevel& level = level_it->second;
-            LimitOrder& resting_buy = level.orders.front();
+            LimitOrder& resting_buy = orderAt(level.orders.front());
             const Quantity fill_quantity = std::min(quantity, resting_buy.quantity);
             if (fill_quantity == 0) {
                 return std::nullopt;
@@ -124,7 +177,7 @@ namespace rialto
 
             if (resting_buy.quantity == 0) {
                 order_index_.erase(trade.buy_key);
-                level.orders.pop_front();
+                eraseOrder(level, level.orders.begin());
                 if (level.orders.empty()) {
                     bids_.erase(level_it);
                 }
@@ -151,6 +204,12 @@ namespace rialto
     public:
         OrderBook() = default;
 
+        explicit OrderBook(std::optional<std::size_t> resting_order_limit) {
+            if (resting_order_limit) {
+                order_pool_.emplace(*resting_order_limit);
+            }
+        }
+
         OrderBook(const OrderBook&) = delete;
 
         OrderBook& operator=(const OrderBook&) = delete;
@@ -161,6 +220,10 @@ namespace rialto
 
         std::size_t restingOrderCount() const {
             return order_index_.size();
+        }
+
+        bool atCapacity() const {
+            return order_pool_ && order_pool_->full();
         }
 
         BookSnapshot snapshot(std::size_t depth) const {
@@ -180,29 +243,17 @@ namespace rialto
         }
 
         bool addOrder(const LimitOrder &order) {
-            if(order.quantity == 0 || order.price <= 0) return false;
-
-            auto it = order_index_.find(order.key);
-            if(it != order_index_.end()) return false;
-
-            if(order.side == Side::Buy) {
-                PriceLevel& level = bids_[order.price];
-                auto order_it = level.orders.insert(level.orders.end(), order);
-                order_index_[order_it->key] = {order_it->side, order_it->price, order_it};
-                level.total_quantity += order.quantity;
-            }
-
-            else if(order.side == Side::Sell) {
-                PriceLevel& level = asks_[order.price];
-                auto order_it = level.orders.insert(level.orders.end(), order);
-                order_index_[order_it->key] = {order_it->side, order_it->price, order_it};
-                level.total_quantity += order.quantity;
-            } 
-            
-            else {
+            if (order.quantity == 0 || order.price <= 0 || atCapacity() || order_index_.contains(order.key)) {
                 return false;
             }
 
+            if (order.side == Side::Buy) {
+                appendOrder(bids_, order);
+            } else if (order.side == Side::Sell) {
+                appendOrder(asks_, order);
+            } else {
+                return false;
+            }
             return true;
         }
 
@@ -251,9 +302,9 @@ namespace rialto
 
                 PriceLevel& level = (*level_it).second;
 
-                level.total_quantity -= location.order_it->quantity;
+                level.total_quantity -= orderAt(*location.order_it).quantity;
                 order_index_.erase(location_it);
-                level.orders.erase(location.order_it);
+                eraseOrder(level, location.order_it);
                 if(level.orders.empty()) levels.erase(level_it);
 
                 return true;
@@ -280,7 +331,7 @@ namespace rialto
             if (location == order_index_.end()) {
                 return std::nullopt;
             }
-            return *location->second.order_it;
+            return orderAt(*location->second.order_it);
         }
 
         bool wouldCross(const LimitOrder& order) const {
@@ -314,7 +365,7 @@ namespace rialto
 
         std::optional<std::vector<Trade>> matchLimitOrder(LimitOrder& order) {
             if (order.quantity == 0 || order.price <= 0 || (order.side != Side::Buy && order.side != Side::Sell) ||
-                !orderIdAvailable(order.key)) {
+                atCapacity() || !orderIdAvailable(order.key)) {
                 return std::nullopt;
             }
             std::vector<Trade> trades = matchIncoming(order.key, order.side, order.quantity, order.price);

@@ -2,6 +2,7 @@
 
 #include <concepts>
 #include <cstddef>
+#include <new>
 #include <optional>
 #include <utility>
 
@@ -14,6 +15,7 @@ namespace rialto {
 
 enum class EngineWorkerStatus {
     Completed,
+    OrderPoolAllocationFailed,
     ReplyQueueClosed,
     ReplyNotificationFailed,
     JournalAppendFailed,
@@ -28,8 +30,15 @@ EngineWorkerStatus runEngineWorker(BoundedQueue<EngineCommand>& commands, Bounde
                                    std::optional<std::size_t> resting_order_limit = std::nullopt,
                                    PriceBounds price_bounds = {}) {
     // A journaled run uses the settings stored in its header.
-    Engine engine(journal_writer ? journal_writer->restingOrderLimit() : resting_order_limit,
-                  journal_writer ? journal_writer->priceBounds() : price_bounds);
+    std::optional<Engine> engine;
+    try {
+        engine.emplace(journal_writer ? journal_writer->restingOrderLimit() : resting_order_limit,
+                       journal_writer ? journal_writer->priceBounds() : price_bounds);
+    } catch (const std::bad_alloc&) {
+        commands.close();
+        replies.close();
+        return EngineWorkerStatus::OrderPoolAllocationFailed;
+    }
     auto status = EngineWorkerStatus::Completed;
     while (const auto command = commands.waitPop()) {
         if (journal_writer && !journal_writer->append(*command)) {
@@ -37,7 +46,7 @@ EngineWorkerStatus runEngineWorker(BoundedQueue<EngineCommand>& commands, Bounde
             break;
         }
 
-        const auto pushed = replies.waitPushWithResult(processEngineCommand(engine, *command));
+        const auto pushed = replies.waitPushWithResult(processEngineCommand(*engine, *command));
         if (pushed == QueuePushResult::Closed || (pushed == QueuePushResult::PushedToEmpty && !notify_reply())) {
             status = pushed == QueuePushResult::Closed ? EngineWorkerStatus::ReplyQueueClosed
                                                        : EngineWorkerStatus::ReplyNotificationFailed;

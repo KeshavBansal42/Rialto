@@ -37,6 +37,8 @@ int main(int argc, char* argv[]) {
     switch (result.status) {
         case JournalReplayStatus::Complete:
             break;
+        case JournalReplayStatus::OrderPoolAllocationFailed:
+            return reportError(path, "could not allocate the recorded resting-order pool");
         case JournalReplayStatus::TruncatedTail:
             std::cerr << "Warning: truncated journal tail in " << path << ". Showing the recovered book.\n";
             break;

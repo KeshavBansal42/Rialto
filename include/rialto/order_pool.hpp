@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <new>
 #include <optional>
 #include <vector>
 
@@ -12,14 +13,20 @@ class OrderPool {
 public:
     using SlotIndex = std::size_t;
 
-    explicit OrderPool(std::size_t capacity) : slots_(capacity) {
+    explicit OrderPool(std::size_t capacity) {
+        if (capacity > slots_.max_size()) {
+            throw std::bad_array_new_length{};
+        }
+        slots_.resize(capacity);
         for (SlotIndex index = 0; index < slots_.size(); ++index) {
             slots_[index].next_free = index + 1;
         }
     }
 
+    [[nodiscard]] bool full() const noexcept { return first_free_ >= slots_.size(); }
+
     [[nodiscard]] std::optional<SlotIndex> tryStore(const LimitOrder& order) noexcept {
-        if (first_free_ >= slots_.size()) {
+        if (full()) {
             return std::nullopt;
         }
 
@@ -31,6 +38,10 @@ public:
     }
 
     // A slot index and pointers to its order are valid only until release.
+    [[nodiscard]] LimitOrder* get(SlotIndex index) noexcept {
+        return index < slots_.size() && slots_[index].order ? &*slots_[index].order : nullptr;
+    }
+
     [[nodiscard]] const LimitOrder* get(SlotIndex index) const noexcept {
         return index < slots_.size() && slots_[index].order ? &*slots_[index].order : nullptr;
     }

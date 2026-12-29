@@ -98,7 +98,7 @@ inline LimitOrderResult processLimitOrder(OrderBook& book, ClientId client_id,
     }
 
     const OrderKey key{client_id, fields.order_id};
-    if (resting_order_limit && book.restingOrderCount() >= *resting_order_limit) {
+    if (book.atCapacity() || (resting_order_limit && book.restingOrderCount() >= *resting_order_limit)) {
         return book.orderIdAvailable(key) ? OrderRejection::CapacityReached : OrderRejection::StaleOrderId;
     }
 
@@ -169,7 +169,7 @@ public:
     explicit Engine(PriceBounds price_bounds) : Engine(std::nullopt, price_bounds) {}
 
     explicit Engine(std::optional<std::size_t> resting_order_limit, PriceBounds price_bounds = {})
-        : resting_order_limit_(resting_order_limit), price_bounds_(price_bounds) {}
+        : book_(resting_order_limit), price_bounds_(price_bounds) {}
 
     EngineCommandResult processCommand(const EngineCommand& command) {
         const auto to_command_result = [](auto&& result) -> EngineCommandResult {
@@ -191,7 +191,7 @@ public:
     }
 
     LimitOrderResult processLimitOrder(ClientId client_id, const NewLimitFields& fields) {
-        return rialto::processLimitOrder(book_, client_id, fields, resting_order_limit_, price_bounds_);
+        return rialto::processLimitOrder(book_, client_id, fields, std::nullopt, price_bounds_);
     }
 
     MarketOrderResult processMarketOrder(ClientId client_id, const NewMarketFields& fields) {
@@ -220,7 +220,6 @@ public:
 
 private:
     OrderBook book_;
-    std::optional<std::size_t> resting_order_limit_;
     PriceBounds price_bounds_;
 };
 

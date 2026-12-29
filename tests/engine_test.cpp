@@ -301,6 +301,42 @@ bool testCapacityRejectionAllowsRetryAfterCancel() {
     return true;
 }
 
+bool testReusedPoolSlotPreservesFifo() {
+    rialto::Engine engine{2};
+    constexpr rialto::OrderKey second_buy{1, 2};
+    constexpr rialto::OrderKey third_buy{1, 3};
+    const auto first = engine.processLimitOrder(1, {1, 0, 100, 10});
+    const auto second = engine.processLimitOrder(1, {second_buy.order_id, 0, 100, 5});
+    const auto cancelled = engine.processCancelOrder({1, 1});
+    const auto third = engine.processLimitOrder(1, {third_buy.order_id, 0, 100, 7});
+    const auto* cancel = std::get_if<rialto::AcceptedCancelOrder>(&cancelled);
+    const auto* accepted_third = std::get_if<rialto::AcceptedLimitOrder>(&third);
+    constexpr rialto::LimitOrder third_order{third_buy, rialto::Side::Buy, 100, 7};
+    if (!std::holds_alternative<rialto::AcceptedLimitOrder>(first) ||
+        !std::holds_alternative<rialto::AcceptedLimitOrder>(second) || !cancel ||
+        cancel->cancelled_quantity != 10 || !accepted_third || accepted_third->resting != third_order ||
+        engine.restingOrderCount() != 2) {
+        std::cerr << "Expected order 3 to take the slot freed by cancelling order 1.\n";
+        return false;
+    }
+
+    const auto sell = engine.processMarketOrder(2, {1, 1, 5});
+    const auto* accepted_sell = std::get_if<rialto::AcceptedMarketOrder>(&sell);
+    const rialto::BookSnapshot expected_book{{{100, 7}}, {}};
+    if (!accepted_sell || accepted_sell->trades.size() != 1 ||
+        accepted_sell->trades.front().buy_key != second_buy || accepted_sell->trades.front().quantity != 5 ||
+        engine.restingOrderCount() != 1 || engine.snapshot(1) != expected_book) {
+        std::cerr << "Expected the older order 2 to fill ahead of order 3 in the reused slot.\n";
+        return false;
+    }
+    const auto fourth = engine.processLimitOrder(1, {4, 0, 100, 3});
+    if (!std::holds_alternative<rialto::AcceptedLimitOrder>(fourth) || engine.restingOrderCount() != 2) {
+        std::cerr << "Expected the full fill to release a slot for order 4.\n";
+        return false;
+    }
+    return true;
+}
+
 bool testFullBookRejectsLimitBeforeMatching() {
     rialto::Engine engine{1};
     const auto buy = engine.processLimitOrder(1, {1, 0, 100, 10});
@@ -338,9 +374,10 @@ int main() {
     const bool command_passed = testProcessCommandRestsMatchesAndCancels();
     const bool level_update_passed = testCancelRepliesReportRemainingBidQuantity();
     const bool capacity_passed = testCapacityRejectionAllowsRetryAfterCancel();
+    const bool pool_fifo_passed = testReusedPoolSlotPreservesFifo();
     const bool market_at_capacity_passed = testFullBookRejectsLimitBeforeMatching();
     const bool passed = resting_passed && rejection_passed && price_bounds_passed && market_passed && cancellation_passed &&
-                        engine_passed && command_passed && level_update_passed && capacity_passed &&
+                        engine_passed && command_passed && level_update_passed && capacity_passed && pool_fifo_passed &&
                         market_at_capacity_passed;
     return passed ? 0 : 1;
 }
