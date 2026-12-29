@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <iostream>
 #include <memory>
+#include <string_view>
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -115,17 +116,25 @@ int main(int argc, char* argv[]) {
         return 1;
     }
     std::rewind(output.get());
+    bool rested_summary = false;
+    bool lateness_summary = false;
     char line[256];
     while (std::fgets(line, sizeof(line), output.get())) {
+        char label[64];
         std::size_t samples = 0;
         double p50 = 0;
         long long p95 = 0;
-        if (std::sscanf(line, "Scheduled-to-RESTED summary: samples=%zu p50=%lf us p95=%lld us",
-                        &samples, &p50, &p95) == 3 &&
+        if (std::sscanf(line, "%63[^:]: samples=%zu p50=%lf us p95=%lld us",
+                        label, &samples, &p50, &p95) == 4 &&
             samples == 3 && p50 >= 0.0 && static_cast<double>(p95) >= p50) {
-            return 0;
+            const std::string_view name = label;
+            rested_summary |= name == "Scheduled-to-RESTED summary";
+            lateness_summary |= name == "Send lateness summary";
         }
     }
-    std::cerr << "Expected scheduled-to-RESTED p50 and p95 for all three buys.\n";
-    return 1;
+    if (!rested_summary || !lateness_summary) {
+        std::cerr << "Expected send-lateness and scheduled-to-RESTED p50 and p95 for all three buys.\n";
+        return 1;
+    }
+    return 0;
 }

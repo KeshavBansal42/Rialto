@@ -42,9 +42,9 @@ private:
     const Clock::duration interval_;
 };
 
-[[nodiscard]] inline std::chrono::microseconds scheduledToRestedLatency(
-    FixedRateSchedule::Clock::time_point deadline, FixedRateSchedule::Clock::time_point received_at) noexcept {
-    return std::chrono::duration_cast<std::chrono::microseconds>(received_at - deadline);
+[[nodiscard]] inline std::chrono::microseconds elapsedSinceDeadline(
+    FixedRateSchedule::Clock::time_point deadline, FixedRateSchedule::Clock::time_point observed_at) noexcept {
+    return std::chrono::duration_cast<std::chrono::microseconds>(observed_at - deadline);
 }
 
 } // namespace rialto

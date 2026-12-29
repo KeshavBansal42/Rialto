@@ -31,7 +31,7 @@ The client prints the ID assigned to each new order. The server leaves resting o
 
 To see a trade, place `buy 100 10` in one client. Open another interactive client and run `subscribe`, then `market sell 4`. The second client sees the trade and a `LEVEL` update for 6 units at 100. The first client can cancel those 6 units with `cancel 1`.
 
-On a fresh server, run `./build/rialto_client --fixed-rate 100 3` to send three buys for 10 units at 100 ticks, scheduled 100 µs apart on one connection. The client reads replies while sends are pending. It reports p50 and p95 from each planned send time through `RESTED`, including any delay before the send. The buys remain in the book after disconnect.
+On a fresh server, run `./build/rialto_client --fixed-rate 100 3` to send three buys for 10 units at 100 ticks, scheduled 100 µs apart on one connection. The client reads replies while sends are pending. It reports p50 and p95 from each planned send time through `RESTED` and separately measures send lateness through the moment the socket accepts the order's last byte. The buys remain in the book after disconnect.
 
 ## Record a session
 

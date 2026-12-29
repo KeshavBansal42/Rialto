@@ -11,6 +11,7 @@
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <string_view>
 #include <vector>
 
 #include <poll.h>
@@ -53,7 +54,7 @@ struct BuyReplies {
                     rested->event_sequence <= accepted->event_sequence) {
                     return false;
                 }
-                samples.push_back(scheduledToRestedLatency(deadlines[completed], received_at));
+                samples.push_back(elapsedSinceDeadline(deadlines[completed], received_at));
                 accepted.reset();
             }
             buffer.consume(frame.frame_size);
@@ -61,6 +62,13 @@ struct BuyReplies {
         return true;
     }
 };
+
+void printTimingSummary(std::string_view label, std::span<std::chrono::microseconds> samples) {
+    const auto summary = sortAndSummarizeRoundTrips(samples);
+    std::cout << label << " summary: samples=" << samples.size()
+              << " p50=" << std::fixed << std::setprecision(1) << summary.p50_us
+              << " us p95=" << summary.p95.count() << " us\n";
+}
 
 timespec timeUntil(Clock::time_point deadline) {
     using namespace std::chrono;
@@ -79,9 +87,11 @@ timespec timeUntil(Clock::time_point deadline) {
 int runFixedRateClient(int socket_fd, net::ReceiveBuffer& buffer,
                        std::chrono::microseconds interval, std::uint32_t order_count) {
     BuyReplies replies;
+    std::vector<std::chrono::microseconds> send_lateness;
     try {
         replies.deadlines.reserve(order_count);
         replies.samples.reserve(order_count);
+        send_lateness.reserve(order_count);
     } catch (const std::bad_alloc&) {
         std::cerr << "Could not allocate timing storage for fixed-rate buys.\n";
         return 1;
@@ -102,11 +112,9 @@ int runFixedRateClient(int socket_fd, net::ReceiveBuffer& buffer,
             return 1;
         }
         if (replies.samples.size() == order_count) {
-            const auto summary = sortAndSummarizeRoundTrips(replies.samples);
-            std::cout << "Fixed-rate buys completed: " << replies.samples.size() << '\n'
-                      << "Scheduled-to-RESTED summary: samples=" << replies.samples.size()
-                      << " p50=" << std::fixed << std::setprecision(1) << summary.p50_us
-                      << " us p95=" << summary.p95.count() << " us\n";
+            std::cout << "Fixed-rate buys completed: " << replies.samples.size() << '\n';
+            printTimingSummary("Scheduled-to-RESTED", replies.samples);
+            printTimingSummary("Send lateness", send_lateness);
             return 0;
         }
 
@@ -140,6 +148,7 @@ int runFixedRateClient(int socket_fd, net::ReceiveBuffer& buffer,
             if (written > 0) {
                 pending = pending.subspan(static_cast<std::size_t>(written));
                 if (pending.empty()) {
+                    send_lateness.push_back(elapsedSinceDeadline(replies.deadlines.back(), Clock::now()));
                     ++sent;
                 }
             } else if (written == 0 || (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK)) {
