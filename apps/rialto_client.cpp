@@ -29,7 +29,7 @@ namespace {
 
 void printUsage(std::ostream& output) {
     output << "Usage: rialto_client [quantity [sample_count]]\n"
-              "       rialto_client --interactive\n";
+              "       rialto_client --interactive [--tick-size-cents <cents>]\n";
 }
 
 std::optional<std::span<const std::uint8_t>> receiveFrame(
@@ -178,9 +178,20 @@ int main(int argc, char* argv[]) {
         return 0;
     }
     const bool interactive = first_argument == "--interactive";
-    if (argc > 3 || (interactive && argc != 2)) {
+    if ((!interactive && argc > 3) ||
+        (interactive && argc != 2 && (argc != 4 || std::string_view(argv[2]) != "--tick-size-cents"))) {
         printUsage(std::cerr);
         return 1;
+    }
+
+    std::optional<std::uint32_t> tick_size_cents;
+    if (interactive && argc == 4) {
+        std::uint32_t size = 0;
+        if (!parseUnsigned(argv[3], size) || size == 0) {
+            std::cerr << "Tick size must be a positive 32-bit integer in cents.\n";
+            return 1;
+        }
+        tick_size_cents = size;
     }
 
     std::uint32_t quantity = 10;
@@ -190,7 +201,7 @@ int main(int argc, char* argv[]) {
     }
 
     std::uint32_t sample_count = 1;
-    if (argc == 3 && (!parseUnsigned(argv[2], sample_count) || sample_count == 0)) {
+    if (!interactive && argc == 3 && (!parseUnsigned(argv[2], sample_count) || sample_count == 0)) {
         std::cerr << "Sample count must be a positive 32-bit unsigned integer.\n";
         return 1;
     }
@@ -227,7 +238,7 @@ int main(int argc, char* argv[]) {
 
     std::cout << "Client ID: " << *client_id << '\n';
     if (interactive) {
-        return rialto::runInteractiveClient(client_socket.get(), buffer);
+        return rialto::runInteractiveClient(client_socket.get(), buffer, tick_size_cents);
     }
 
     std::vector<std::chrono::microseconds> samples;

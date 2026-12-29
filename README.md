@@ -14,6 +14,8 @@ cmake --build build --target rialto_server rialto_client
 
 In a second terminal, run `./build/rialto_client --interactive`.
 
+Add `--tick-size-cents 5` to display prices in dollars. For example, a bid at 101 ticks displays as `$5.05`. Enter order prices in ticks.
+
 | Command | Action |
 | --- | --- |
 | `buy 100 10` | Place a limit buy for 10 at 100 ticks. |

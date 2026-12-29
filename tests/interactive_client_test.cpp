@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -18,31 +19,19 @@ struct CloseFile {
     void operator()(std::FILE* file) const { std::fclose(file); }
 };
 
-bool testInteractiveClient(const char* path) {
-    constexpr auto commands = "help\n"
-                              "buy 100 0\n"
-                              "buy 100 10\n"
-                              "subscribe\n"
-                              "market sell 4\n"
-                              "cancel 1\n"
-                              "sell 101 5\n"
-                              "market buy 5\n"
-                              "market buy 1\n"
-                              "cancel 1\n"
-                              "subscribe\n"
-                              "quit\n";
-
+std::optional<std::string> runInteractiveClient(const char* path, const char* commands,
+                                                const char* tick_size_cents = nullptr) {
     const std::unique_ptr<std::FILE, CloseFile> input(std::tmpfile());
     const std::unique_ptr<std::FILE, CloseFile> output(std::tmpfile());
     if (!input || !output || std::fputs(commands, input.get()) == EOF || std::fseek(input.get(), 0, SEEK_SET) != 0) {
         std::cerr << "Could not prepare interactive client input and output.\n";
-        return false;
+        return std::nullopt;
     }
 
     const auto client = ::fork();
     if (client == -1) {
         std::perror("fork");
-        return false;
+        return std::nullopt;
     }
     if (client == 0) {
         const int input_fd = ::fileno(input.get());
@@ -51,7 +40,11 @@ bool testInteractiveClient(const char* path) {
             ::dup2(output_fd, STDERR_FILENO) != -1) {
             ::close(input_fd);
             ::close(output_fd);
-            ::execl(path, path, "--interactive", static_cast<char*>(nullptr));
+            if (tick_size_cents) {
+                ::execl(path, path, "--interactive", "--tick-size-cents", tick_size_cents, static_cast<char*>(nullptr));
+            } else {
+                ::execl(path, path, "--interactive", static_cast<char*>(nullptr));
+            }
         }
         ::_exit(1);
     }
@@ -70,8 +63,29 @@ bool testInteractiveClient(const char* path) {
     }
     if (waited != client || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
         std::cerr << "Expected the interactive client to quit successfully.\n" << transcript;
+        return std::nullopt;
+    }
+    return transcript;
+}
+
+bool testInteractiveClient(const char* path) {
+    constexpr auto commands = "help\n"
+                              "buy 100 0\n"
+                              "buy 100 10\n"
+                              "subscribe\n"
+                              "market sell 4\n"
+                              "cancel 1\n"
+                              "sell 101 5\n"
+                              "market buy 5\n"
+                              "market buy 1\n"
+                              "cancel 1\n"
+                              "subscribe\n"
+                              "quit\n";
+    const auto output = runInteractiveClient(path, commands);
+    if (!output) {
         return false;
     }
+    const auto& transcript = *output;
     if (transcript.find("Place a market sell") == std::string::npos ||
         transcript.find("Use buy <price> <quantity>") == std::string::npos) {
         std::cerr << "Expected help and feedback for the invalid buy.\n" << transcript;
@@ -111,6 +125,20 @@ bool testInteractiveClient(const char* path) {
     return true;
 }
 
+bool testInteractiveClientDisplaysSnapshotInDollars(const char* path) {
+    const auto output = runInteractiveClient(path, "buy 100 10\nbuy 101 5\nsubscribe\nquit\n", "5");
+    if (!output) {
+        return false;
+    }
+    constexpr std::string_view expected_bids = "SNAP_LEVEL side=bid price=$5.05 quantity=5\n"
+                                               "SNAP_LEVEL side=bid price=$5.00 quantity=10\n";
+    if (output->find(expected_bids) == std::string::npos) {
+        std::cerr << "Expected the subscription snapshot to show both bids in dollars.\n" << *output;
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -124,7 +152,7 @@ int main(int argc, char* argv[]) {
         std::cerr << "The test server did not announce that it was listening.\n";
         return 1;
     }
-    if (!testInteractiveClient(argv[2])) {
+    if (!testInteractiveClient(argv[2]) || !testInteractiveClientDisplaysSnapshotInDollars(argv[2])) {
         return 1;
     }
     if (!server.interrupt() || !server.waitForSuccessfulExit()) {

@@ -1,4 +1,5 @@
 #include "interactive_client.hpp"
+#include "price_format.hpp"
 
 #include <array>
 #include <cerrno>
@@ -204,7 +205,16 @@ std::string_view reasonDescription(std::uint16_t reason) {
     }
 }
 
-bool printFrame(std::span<const std::uint8_t> frame) {
+std::string displayPrice(std::uint64_t ticks, std::optional<std::uint32_t> tick_size_cents) {
+    if (tick_size_cents && std::in_range<Price>(ticks)) {
+        if (auto dollars = formatPriceDollars(static_cast<Price>(ticks), *tick_size_cents)) {
+            return std::move(*dollars);
+        }
+    }
+    return std::to_string(ticks);
+}
+
+bool printFrame(std::span<const std::uint8_t> frame, std::optional<std::uint32_t> tick_size_cents) {
     if (const auto accepted = decodeAccepted(frame)) {
         printOrderEvent("ACCEPTED", *accepted);
     } else if (const auto rejected = decodeRejected(frame)) {
@@ -212,7 +222,7 @@ bool printFrame(std::span<const std::uint8_t> frame) {
         std::cout << " reason=" << rejected->reason << " (" << reasonDescription(rejected->reason) << ')';
     } else if (const auto fill = decodeFill(frame)) {
         printOrderEvent("FILL", *fill);
-        std::cout << " trade_id=" << fill->trade_id << " price=" << fill->price_ticks
+        std::cout << " trade_id=" << fill->trade_id << " price=" << displayPrice(fill->price_ticks, tick_size_cents)
                   << " quantity=" << fill->quantity << " remaining=" << fill->remaining;
     } else if (const auto cancelled = decodeCancelled(frame)) {
         printOrderEvent("CANCELLED", *cancelled);
@@ -225,15 +235,17 @@ bool printFrame(std::span<const std::uint8_t> frame) {
         std::cout << "SNAP_BEGIN watermark=" << *begin;
     } else if (const auto snapshot_level = decodeSnapLevel(frame)) {
         std::cout << "SNAP_LEVEL side=" << bookSide(snapshot_level->wire_side)
-                  << " price=" << snapshot_level->price_ticks
+                  << " price=" << displayPrice(snapshot_level->price_ticks, tick_size_cents)
                   << " quantity=" << snapshot_level->aggregate_quantity;
     } else if (const auto end = decodeSnapEnd(frame)) {
         std::cout << "SNAP_END watermark=" << *end;
     } else if (const auto level = decodeLevel(frame)) {
         std::cout << "LEVEL event_sequence=" << level->event_sequence << " side=" << bookSide(level->wire_side)
-                  << " price=" << level->price_ticks << " quantity=" << level->aggregate_quantity;
+                  << " price=" << displayPrice(level->price_ticks, tick_size_cents)
+                  << " quantity=" << level->aggregate_quantity;
     } else if (const auto trade = decodeTrade(frame)) {
-        std::cout << "TRADE event_sequence=" << trade->event_sequence << " price=" << trade->price_ticks
+        std::cout << "TRADE event_sequence=" << trade->event_sequence
+                  << " price=" << displayPrice(trade->price_ticks, tick_size_cents)
                   << " quantity=" << trade->quantity;
     } else {
         return false;
@@ -242,14 +254,15 @@ bool printFrame(std::span<const std::uint8_t> frame) {
     return true;
 }
 
-bool printPendingFrames(ReceiveBuffer& buffer, bool show_prompt) {
+bool printPendingFrames(ReceiveBuffer& buffer, bool show_prompt, std::optional<std::uint32_t> tick_size_cents) {
     bool printed = false;
     for (auto frame = peekFrame(buffer.bytes()); frame.status != FrameStatus::NeedMore;
          frame = peekFrame(buffer.bytes())) {
         if (!printed && show_prompt) {
             std::cout << '\n';
         }
-        if (frame.status == FrameStatus::InvalidHeader || !printFrame(buffer.bytes().first(frame.frame_size))) {
+        if (frame.status == FrameStatus::InvalidHeader ||
+            !printFrame(buffer.bytes().first(frame.frame_size), tick_size_cents)) {
             std::cerr << "Invalid or unsupported frame from the server.\n";
             return false;
         }
@@ -265,14 +278,14 @@ bool printPendingFrames(ReceiveBuffer& buffer, bool show_prompt) {
 
 } // namespace
 
-int runInteractiveClient(int socket_fd, net::ReceiveBuffer& buffer) {
+int runInteractiveClient(int socket_fd, net::ReceiveBuffer& buffer, std::optional<std::uint32_t> tick_size_cents) {
     using Clock = std::chrono::steady_clock;
     const bool show_prompt = ::isatty(STDIN_FILENO) && ::isatty(STDOUT_FILENO);
     std::cout << "Type help for commands.\n";
     if (show_prompt) {
         std::cout << prompt;
     }
-    if (!printPendingFrames(buffer, show_prompt)) {
+    if (!printPendingFrames(buffer, show_prompt, tick_size_cents)) {
         return 1;
     }
 
@@ -324,7 +337,7 @@ int runInteractiveClient(int socket_fd, net::ReceiveBuffer& buffer) {
                 std::cerr << "Receive buffer is full.\n";
                 return 1;
             }
-            if (!printPendingFrames(buffer, show_prompt && !close_deadline)) {
+            if (!printPendingFrames(buffer, show_prompt && !close_deadline, tick_size_cents)) {
                 return 1;
             }
         }
