@@ -1,4 +1,5 @@
 #include <chrono>
+#include <cmath>
 #include <iostream>
 
 #include "fixed_rate_schedule.hpp"
@@ -32,6 +33,14 @@ int main() {
     if (schedule.takeDue(start + 200us) != start + 200us || schedule.nextDeadline() != start + 300us ||
         schedule.takeDue(start + 300us) != start + 300us) {
         std::cerr << "Expected the next two sends at 200 us and 300 us.\n";
+        return 1;
+    }
+    const auto offered = rialto::buysPerSecond(1, 100us);
+    const auto last_rested = start + 2ms;
+    const auto achieved = rialto::buysPerSecond(10, last_rested - start);
+    if (!offered || !achieved || std::abs(*offered - 10'000.0) > 0.001 ||
+        std::abs(*achieved - 5'000.0) > 0.001) {
+        std::cerr << "Expected 10,000 offered buys/s and 5,000 achieved buys/s.\n";
         return 1;
     }
     return 0;

@@ -1,4 +1,5 @@
 #include <cerrno>
+#include <cmath>
 #include <csignal>
 #include <cstddef>
 #include <cstdint>
@@ -118,6 +119,7 @@ int main(int argc, char* argv[]) {
     std::rewind(output.get());
     bool rested_summary = false;
     bool lateness_summary = false;
+    bool rate_summary = false;
     char line[256];
     while (std::fgets(line, sizeof(line), output.get())) {
         char label[64];
@@ -131,9 +133,19 @@ int main(int argc, char* argv[]) {
             rested_summary |= name == "Scheduled-to-RESTED summary";
             lateness_summary |= name == "Send lateness summary";
         }
+        double offered = 0;
+        double achieved = 0;
+        if (std::sscanf(line, "Fixed-rate rates: offered=%lf buys/s achieved=%lf buys/s", &offered, &achieved) == 2 &&
+            offered == 10'000.0 && achieved > 0.0 && std::isfinite(achieved)) {
+            rate_summary = true;
+        }
     }
     if (!rested_summary || !lateness_summary) {
         std::cerr << "Expected send-lateness and scheduled-to-RESTED p50 and p95 for all three buys.\n";
+        return 1;
+    }
+    if (!rate_summary) {
+        std::cerr << "Expected 10,000 offered buys/s and a positive achieved rate.\n";
         return 1;
     }
     return 0;

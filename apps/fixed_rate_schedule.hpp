@@ -1,6 +1,7 @@
 #pragma once
 
 #include <chrono>
+#include <cstddef>
 #include <optional>
 #include <stdexcept>
 
@@ -45,6 +46,14 @@ private:
 [[nodiscard]] inline std::chrono::microseconds elapsedSinceDeadline(
     FixedRateSchedule::Clock::time_point deadline, FixedRateSchedule::Clock::time_point observed_at) noexcept {
     return std::chrono::duration_cast<std::chrono::microseconds>(observed_at - deadline);
+}
+
+[[nodiscard]] inline std::optional<double> buysPerSecond(
+    std::size_t count, FixedRateSchedule::Clock::duration elapsed) noexcept {
+    if (elapsed <= FixedRateSchedule::Clock::duration::zero()) {
+        return std::nullopt;
+    }
+    return static_cast<double>(count) / std::chrono::duration<double>(elapsed).count();
 }
 
 } // namespace rialto

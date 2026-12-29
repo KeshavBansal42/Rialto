@@ -112,9 +112,16 @@ int runFixedRateClient(int socket_fd, net::ReceiveBuffer& buffer,
             return 1;
         }
         if (replies.samples.size() == order_count) {
+            const auto offered = buysPerSecond(1, interval);
+            const auto achieved = buysPerSecond(replies.samples.size(), received_at - replies.deadlines.front());
+            if (!offered || !achieved) {
+                std::cerr << "Expected a positive measurement window for fixed-rate buys.\n";
+                return 1;
+            }
             std::cout << "Fixed-rate buys completed: " << replies.samples.size() << '\n';
             printTimingSummary("Scheduled-to-RESTED", replies.samples);
             printTimingSummary("Send lateness", send_lateness);
+            std::cout << "Fixed-rate rates: offered=" << *offered << " buys/s achieved=" << *achieved << " buys/s\n";
             return 0;
         }
 

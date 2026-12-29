@@ -33,6 +33,8 @@ To see a trade, place `buy 100 10` in one client. Open another interactive clien
 
 On a fresh server, run `./build/rialto_client --fixed-rate 100 3` to send three buys for 10 units at 100 ticks, scheduled 100 µs apart on one connection. The client reads replies while sends are pending. It reports p50 and p95 from each planned send time through `RESTED` and separately measures send lateness through the moment the socket accepts the order's last byte. The buys remain in the book after disconnect.
 
+The offered rate is one buy per scheduled interval. The achieved rate divides the number of completed buys by the time from the first planned send to the last `RESTED`.
+
 ## Record a session
 
 Start the server with a fresh journal path.
