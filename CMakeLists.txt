@@ -110,6 +110,11 @@ if(BUILD_TESTING)
     add_test(NAME bounded_queue_test COMMAND bounded_queue_test)
     set_tests_properties(bounded_queue_test PROPERTIES TIMEOUT 10)
 
+    add_executable(spsc_queue_test tests/spsc_queue_test.cpp)
+    target_compile_features(spsc_queue_test PRIVATE cxx_std_20)
+    target_include_directories(spsc_queue_test PRIVATE include)
+    add_test(NAME spsc_queue_test COMMAND spsc_queue_test)
+
     add_executable(engine_worker_test tests/engine_worker_test.cpp)
     target_compile_features(engine_worker_test PRIVATE cxx_std_20)
     target_include_directories(engine_worker_test PRIVATE include)

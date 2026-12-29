@@ -158,6 +158,21 @@ Throughput rose from **13.67M to 17.70M cycles/s**, a **29.5% increase** over th
 
 To reproduce this comparison, use revisions `097dd2c` and `91f39fc` in the commands above.
 
+### Reserving the capped order ID index
+
+Compared `91f39fc` with `a752f3c`, which reserves hash-table buckets for the configured capacity when it creates the order book. Both versions used the benchmark source from `a752f3c` with the same Release flags and 1,024-order workload. The benchmark timed book construction, the first 1,024 inserts, and the steady-state cycles separately after warmup. Both versions ran 20 trials pinned to CPU 8, alternating which version ran first.
+
+| Median metric | Before reservation | With reservation |
+| --- | ---: | ---: |
+| Book setup (µs) | 8.82 | 1.82 |
+| Initial fill (µs) | 54.31 | 50.68 |
+| Setup and initial fill (µs) | 63.11 | 52.95 |
+| Steady-state throughput (million cycles/s) | 18.05 | 18.17 |
+
+The initial fill took **6.7% less time**. The new regression test verified that the index kept the same bucket count across all 1,024 inserts. Steady-state throughput was **essentially unchanged**, with a measured increase of **0.7%**. The setup timings reflect construction after warmup, when allocator state can affect the measurement.
+
+To reproduce this comparison, use the benchmark source from `a752f3c` and build it against the headers from `91f39fc` and `a752f3c` using the commands above. Run each version 20 times, alternating which runs first.
+
 ## Reproduce the single-client benchmark
 
 Build and launch the server from the repository root at the revision you want to measure.
