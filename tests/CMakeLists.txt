@@ -1,0 +1,190 @@
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests")
+set(rialto_include_dir "${PROJECT_SOURCE_DIR}/include")
+set(rialto_app_dir "${PROJECT_SOURCE_DIR}/apps")
+
+add_executable(order_book_test order_book_test.cpp)
+target_compile_features(order_book_test PRIVATE cxx_std_20)
+target_include_directories(order_book_test PRIVATE "${rialto_include_dir}")
+
+add_test(NAME order_book_test COMMAND order_book_test)
+
+add_executable(order_pool_test order_pool_test.cpp)
+target_compile_features(order_pool_test PRIVATE cxx_std_20)
+target_include_directories(order_pool_test PRIVATE "${rialto_include_dir}")
+add_test(NAME order_pool_test COMMAND order_pool_test)
+
+add_executable(order_book_differential_test order_book_differential_test.cpp)
+target_compile_features(order_book_differential_test PRIVATE cxx_std_20)
+target_include_directories(order_book_differential_test PRIVATE "${rialto_include_dir}")
+
+add_test(NAME order_book_differential_test COMMAND order_book_differential_test)
+
+add_executable(codec_test codec_test.cpp)
+target_compile_features(codec_test PRIVATE cxx_std_20)
+target_include_directories(codec_test PRIVATE "${rialto_include_dir}")
+
+add_test(NAME codec_test COMMAND codec_test)
+
+add_executable(journal_codec_test journal_codec_test.cpp)
+target_compile_features(journal_codec_test PRIVATE cxx_std_20)
+target_include_directories(journal_codec_test PRIVATE "${rialto_include_dir}")
+
+add_test(NAME journal_codec_test COMMAND journal_codec_test)
+
+add_executable(journal_writer_test journal_writer_test.cpp)
+target_compile_features(journal_writer_test PRIVATE cxx_std_20)
+target_include_directories(journal_writer_test PRIVATE "${rialto_include_dir}")
+
+add_test(NAME journal_writer_test COMMAND journal_writer_test)
+
+add_executable(journal_replay_test journal_replay_test.cpp)
+target_compile_features(journal_replay_test PRIVATE cxx_std_20)
+target_include_directories(journal_replay_test PRIVATE "${rialto_include_dir}")
+
+add_test(NAME journal_replay_test COMMAND journal_replay_test)
+
+add_executable(framing_test framing_test.cpp)
+target_compile_features(framing_test PRIVATE cxx_std_20)
+target_include_directories(framing_test PRIVATE "${rialto_include_dir}")
+
+add_test(NAME framing_test COMMAND framing_test)
+
+add_executable(engine_test engine_test.cpp)
+target_compile_features(engine_test PRIVATE cxx_std_20)
+target_include_directories(engine_test PRIVATE "${rialto_include_dir}")
+
+add_test(NAME engine_test COMMAND engine_test)
+
+add_executable(price_format_test price_format_test.cpp)
+target_compile_features(price_format_test PRIVATE cxx_std_20)
+target_include_directories(price_format_test PRIVATE "${rialto_include_dir}" "${rialto_app_dir}/client")
+add_test(NAME price_format_test COMMAND price_format_test)
+
+add_executable(round_trip_stats_test round_trip_stats_test.cpp)
+target_compile_features(round_trip_stats_test PRIVATE cxx_std_20)
+target_include_directories(round_trip_stats_test PRIVATE "${rialto_app_dir}/client")
+
+add_test(NAME round_trip_stats_test COMMAND round_trip_stats_test)
+
+add_executable(fixed_rate_schedule_test fixed_rate_schedule_test.cpp)
+target_compile_features(fixed_rate_schedule_test PRIVATE cxx_std_20)
+target_include_directories(fixed_rate_schedule_test PRIVATE "${rialto_app_dir}/client")
+add_test(NAME fixed_rate_schedule_test COMMAND fixed_rate_schedule_test)
+
+add_executable(bounded_queue_test bounded_queue_test.cpp)
+target_compile_features(bounded_queue_test PRIVATE cxx_std_20)
+target_include_directories(bounded_queue_test PRIVATE "${rialto_include_dir}")
+target_link_libraries(bounded_queue_test PRIVATE Threads::Threads)
+
+add_test(NAME bounded_queue_test COMMAND bounded_queue_test)
+set_tests_properties(bounded_queue_test PROPERTIES TIMEOUT 10)
+
+add_executable(spsc_queue_test spsc_queue_test.cpp)
+target_compile_features(spsc_queue_test PRIVATE cxx_std_20)
+target_include_directories(spsc_queue_test PRIVATE "${rialto_include_dir}")
+target_link_libraries(spsc_queue_test PRIVATE Threads::Threads)
+add_test(NAME spsc_queue_test COMMAND spsc_queue_test)
+set_tests_properties(spsc_queue_test PROPERTIES TIMEOUT 10)
+
+add_executable(engine_worker_test engine_worker_test.cpp)
+target_compile_features(engine_worker_test PRIVATE cxx_std_20)
+target_include_directories(engine_worker_test PRIVATE "${rialto_include_dir}")
+target_link_libraries(engine_worker_test PRIVATE Threads::Threads)
+
+add_test(NAME engine_worker_test COMMAND engine_worker_test)
+set_tests_properties(engine_worker_test PROPERTIES TIMEOUT 10)
+
+add_executable(engine_worker_epoll_test engine_worker_epoll_test.cpp)
+target_compile_features(engine_worker_epoll_test PRIVATE cxx_std_20)
+target_include_directories(engine_worker_epoll_test PRIVATE "${rialto_include_dir}" "${rialto_app_dir}")
+target_link_libraries(engine_worker_epoll_test PRIVATE Threads::Threads)
+
+add_test(NAME engine_worker_epoll_test COMMAND engine_worker_epoll_test)
+set_tests_properties(engine_worker_epoll_test PROPERTIES TIMEOUT 10)
+
+add_executable(server_shutdown_test server_shutdown_test.cpp)
+target_compile_features(server_shutdown_test PRIVATE cxx_std_20)
+target_include_directories(server_shutdown_test PRIVATE "${rialto_include_dir}" "${rialto_app_dir}")
+target_link_libraries(server_shutdown_test PRIVATE Threads::Threads)
+add_dependencies(server_shutdown_test rialto_server)
+
+add_test(NAME server_shutdown_test COMMAND server_shutdown_test $<TARGET_FILE:rialto_server>)
+add_test(NAME server_spsc_shutdown_test
+         COMMAND server_shutdown_test $<TARGET_FILE:rialto_server> --spsc-commands)
+
+add_executable(server_journal_test server_journal_test.cpp)
+target_compile_features(server_journal_test PRIVATE cxx_std_20)
+target_include_directories(server_journal_test PRIVATE "${rialto_include_dir}" "${rialto_app_dir}")
+target_link_libraries(server_journal_test PRIVATE Threads::Threads)
+add_dependencies(server_journal_test rialto_server)
+
+add_test(NAME server_journal_test COMMAND server_journal_test $<TARGET_FILE:rialto_server>)
+
+add_executable(replay_cli_test replay_cli_test.cpp)
+target_compile_features(replay_cli_test PRIVATE cxx_std_20)
+target_include_directories(replay_cli_test PRIVATE "${rialto_include_dir}" "${rialto_app_dir}")
+target_link_libraries(replay_cli_test PRIVATE Threads::Threads)
+add_dependencies(replay_cli_test rialto_server rialto_replay)
+
+add_test(NAME replay_cli_test COMMAND replay_cli_test $<TARGET_FILE:rialto_server> $<TARGET_FILE:rialto_replay>)
+
+add_executable(server_stress_test server_stress_test.cpp)
+target_compile_features(server_stress_test PRIVATE cxx_std_20)
+target_include_directories(server_stress_test PRIVATE "${rialto_include_dir}" "${rialto_app_dir}")
+target_link_libraries(server_stress_test PRIVATE Threads::Threads)
+add_dependencies(server_stress_test rialto_server)
+
+add_test(NAME server_stress_test COMMAND server_stress_test $<TARGET_FILE:rialto_server>)
+add_test(NAME server_spsc_pipeline_test
+         COMMAND server_stress_test $<TARGET_FILE:rialto_server> --spsc-commands)
+
+add_executable(server_snapshot_test server_snapshot_test.cpp)
+target_compile_features(server_snapshot_test PRIVATE cxx_std_20)
+target_include_directories(server_snapshot_test PRIVATE "${rialto_include_dir}" "${rialto_app_dir}")
+target_link_libraries(server_snapshot_test PRIVATE Threads::Threads)
+add_dependencies(server_snapshot_test rialto_server)
+
+add_test(NAME server_snapshot_test COMMAND server_snapshot_test $<TARGET_FILE:rialto_server>)
+
+add_executable(server_market_level_test server_market_level_test.cpp)
+target_compile_features(server_market_level_test PRIVATE cxx_std_20)
+target_include_directories(server_market_level_test PRIVATE "${rialto_include_dir}" "${rialto_app_dir}")
+target_link_libraries(server_market_level_test PRIVATE Threads::Threads)
+add_dependencies(server_market_level_test rialto_server)
+
+add_test(NAME server_market_level_test COMMAND server_market_level_test $<TARGET_FILE:rialto_server>)
+
+add_executable(server_limit_level_test server_limit_level_test.cpp)
+target_compile_features(server_limit_level_test PRIVATE cxx_std_20)
+target_include_directories(server_limit_level_test PRIVATE "${rialto_include_dir}" "${rialto_app_dir}")
+target_link_libraries(server_limit_level_test PRIVATE Threads::Threads)
+add_dependencies(server_limit_level_test rialto_server)
+
+add_test(NAME server_limit_level_test COMMAND server_limit_level_test $<TARGET_FILE:rialto_server>)
+
+add_executable(server_slow_subscriber_test server_slow_subscriber_test.cpp)
+target_compile_features(server_slow_subscriber_test PRIVATE cxx_std_20)
+target_include_directories(server_slow_subscriber_test PRIVATE "${rialto_include_dir}" "${rialto_app_dir}")
+target_link_libraries(server_slow_subscriber_test PRIVATE Threads::Threads)
+add_dependencies(server_slow_subscriber_test rialto_server)
+
+add_test(NAME server_slow_subscriber_test COMMAND server_slow_subscriber_test $<TARGET_FILE:rialto_server>)
+
+add_executable(interactive_client_test interactive_client_test.cpp)
+target_compile_features(interactive_client_test PRIVATE cxx_std_20)
+target_include_directories(interactive_client_test PRIVATE "${rialto_app_dir}")
+target_link_libraries(interactive_client_test PRIVATE Threads::Threads)
+add_dependencies(interactive_client_test rialto_server rialto_client)
+
+add_test(NAME interactive_client_test COMMAND interactive_client_test
+         $<TARGET_FILE:rialto_server> $<TARGET_FILE:rialto_client>)
+add_executable(fixed_rate_client_test fixed_rate_client_test.cpp)
+target_compile_features(fixed_rate_client_test PRIVATE cxx_std_20)
+target_include_directories(fixed_rate_client_test PRIVATE "${rialto_include_dir}" "${rialto_app_dir}")
+add_dependencies(fixed_rate_client_test rialto_client)
+add_test(NAME fixed_rate_client_test COMMAND fixed_rate_client_test $<TARGET_FILE:rialto_client>)
+
+set_tests_properties(server_shutdown_test server_spsc_shutdown_test server_journal_test replay_cli_test server_stress_test
+                     server_spsc_pipeline_test server_snapshot_test server_market_level_test server_limit_level_test
+                     server_slow_subscriber_test interactive_client_test fixed_rate_client_test
+                     PROPERTIES TIMEOUT 15 RESOURCE_LOCK rialto_port_9000)

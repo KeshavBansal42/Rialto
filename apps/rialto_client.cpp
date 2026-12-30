@@ -1,6 +1,6 @@
-#include "fixed_rate_client.hpp"
-#include "interactive_client.hpp"
-#include "round_trip_stats.hpp"
+#include "client/fixed_rate_client.hpp"
+#include "client/interactive_client.hpp"
+#include "client/round_trip_stats.hpp"
 #include "socket_fd.hpp"
 
 #include <array>

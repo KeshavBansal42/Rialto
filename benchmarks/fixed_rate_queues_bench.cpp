@@ -148,7 +148,7 @@ private:
 };
 
 struct Options {
-    fs::path build_dir = fs::read_symlink("/proc/self/exe").parent_path();
+    fs::path build_dir = fs::read_symlink("/proc/self/exe").parent_path().parent_path();
     fs::path output;
     std::uint32_t pairs = 5;
     std::uint32_t buys = 10'000;
@@ -250,7 +250,8 @@ void readTrial(std::string output, std::uint32_t buys, Trial& trial) {
 }
 
 Trial runTrial(const Options& options, std::uint64_t pair, std::size_t mode) {
-    std::vector<std::string> args{(options.build_dir / "rialto_server").string(), "--tcp-nodelay"};
+    const auto bin_dir = fs::is_directory(options.build_dir / "bin") ? options.build_dir / "bin" : options.build_dir;
+    std::vector<std::string> args{(bin_dir / "rialto_server").string(), "--tcp-nodelay"};
     if (mode == 1) {
         args.emplace_back("--spsc-commands");
     }
@@ -277,7 +278,7 @@ Trial runTrial(const Options& options, std::uint64_t pair, std::size_t mode) {
         }
         client_cpu = cpus[2];
     }
-    ChildProcess client({(options.build_dir / "rialto_client").string(), "--fixed-rate", std::to_string(interval_us),
+    ChildProcess client({(bin_dir / "rialto_client").string(), "--fixed-rate", std::to_string(interval_us),
                          std::to_string(options.buys)}, client_cpu);
     client.waitForSuccess(20s + std::chrono::microseconds{static_cast<std::int64_t>(options.buys) * interval_us}, "Client");
     Trial trial{pair, mode};
