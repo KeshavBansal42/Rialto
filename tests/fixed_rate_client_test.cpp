@@ -119,6 +119,7 @@ int main(int argc, char* argv[]) {
     std::rewind(output.get());
     bool rested_summary = false;
     bool lateness_summary = false;
+    bool send_to_rested_summary = false;
     bool rate_summary = false;
     char line[256];
     while (std::fgets(line, sizeof(line), output.get())) {
@@ -132,6 +133,7 @@ int main(int argc, char* argv[]) {
             const std::string_view name = label;
             rested_summary |= name == "Scheduled-to-RESTED summary";
             lateness_summary |= name == "Send lateness summary";
+            send_to_rested_summary |= name == "Send-to-RESTED summary";
         }
         double offered = 0;
         double achieved = 0;
@@ -140,8 +142,8 @@ int main(int argc, char* argv[]) {
             rate_summary = true;
         }
     }
-    if (!rested_summary || !lateness_summary) {
-        std::cerr << "Expected send-lateness and scheduled-to-RESTED p50 and p95 for all three buys.\n";
+    if (!rested_summary || !lateness_summary || !send_to_rested_summary) {
+        std::cerr << "Expected all three latency summaries for all three buys.\n";
         return 1;
     }
     if (!rate_summary) {

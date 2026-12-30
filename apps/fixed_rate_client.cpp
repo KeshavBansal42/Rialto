@@ -29,15 +29,21 @@ using Clock = FixedRateSchedule::Clock;
 constexpr std::uint32_t quantity = 10;
 constexpr std::uint64_t price_ticks = 100;
 
+struct BuyTiming {
+    Clock::time_point deadline;
+    Clock::time_point sent_at{};
+};
+
 struct BuyReplies {
     std::optional<AcceptedFields> accepted;
-    std::vector<Clock::time_point> deadlines;
-    std::vector<std::chrono::microseconds> samples;
+    std::vector<BuyTiming> timings;
+    std::vector<std::chrono::microseconds> scheduled_to_rested;
+    std::vector<std::chrono::microseconds> send_to_rested;
 
     bool drain(ReceiveBuffer& buffer, std::uint64_t sent, Clock::time_point received_at) {
         for (auto frame = peekFrame(buffer.bytes()); frame.status != FrameStatus::NeedMore;
              frame = peekFrame(buffer.bytes())) {
-            const auto completed = samples.size();
+            const auto completed = scheduled_to_rested.size();
             if (frame.status == FrameStatus::InvalidHeader || completed == sent) {
                 return false;
             }
@@ -54,7 +60,9 @@ struct BuyReplies {
                     rested->event_sequence <= accepted->event_sequence) {
                     return false;
                 }
-                samples.push_back(elapsedSinceDeadline(deadlines[completed], received_at));
+                const auto& timing = timings[completed];
+                scheduled_to_rested.push_back(elapsedMicroseconds(timing.deadline, received_at));
+                send_to_rested.push_back(elapsedMicroseconds(timing.sent_at, received_at));
                 accepted.reset();
             }
             buffer.consume(frame.frame_size);
@@ -89,8 +97,9 @@ int runFixedRateClient(int socket_fd, net::ReceiveBuffer& buffer,
     BuyReplies replies;
     std::vector<std::chrono::microseconds> send_lateness;
     try {
-        replies.deadlines.reserve(order_count);
-        replies.samples.reserve(order_count);
+        replies.timings.reserve(order_count);
+        replies.scheduled_to_rested.reserve(order_count);
+        replies.send_to_rested.reserve(order_count);
         send_lateness.reserve(order_count);
     } catch (const std::bad_alloc&) {
         std::cerr << "Could not allocate timing storage for fixed-rate buys.\n";
@@ -111,16 +120,17 @@ int runFixedRateClient(int socket_fd, net::ReceiveBuffer& buffer,
             std::cerr << "Expected ACCEPTED and RESTED in order for every fixed-rate buy.\n";
             return 1;
         }
-        if (replies.samples.size() == order_count) {
+        if (replies.scheduled_to_rested.size() == order_count) {
             const auto offered = buysPerSecond(1, interval);
-            const auto achieved = buysPerSecond(replies.samples.size(), received_at - replies.deadlines.front());
+            const auto achieved = buysPerSecond(order_count, received_at - replies.timings.front().deadline);
             if (!offered || !achieved) {
                 std::cerr << "Expected a positive measurement window for fixed-rate buys.\n";
                 return 1;
             }
-            std::cout << "Fixed-rate buys completed: " << replies.samples.size() << '\n';
-            printTimingSummary("Scheduled-to-RESTED", replies.samples);
+            std::cout << "Fixed-rate buys completed: " << order_count << '\n';
+            printTimingSummary("Scheduled-to-RESTED", replies.scheduled_to_rested);
             printTimingSummary("Send lateness", send_lateness);
+            printTimingSummary("Send-to-RESTED", replies.send_to_rested);
             std::cout << "Fixed-rate rates: offered=" << *offered << " buys/s achieved=" << *achieved << " buys/s\n";
             return 0;
         }
@@ -129,7 +139,7 @@ int runFixedRateClient(int socket_fd, net::ReceiveBuffer& buffer,
         if (pending.empty() && sent < order_count) {
             if (const auto deadline = schedule.nextDeadline()) {
                 if (const auto due = schedule.takeDue(Clock::now())) {
-                    replies.deadlines.push_back(*due);
+                    replies.timings.push_back({.deadline = *due});
                     outgoing = encodeNewLimit(sent + 1, 0, price_ticks, quantity);
                     pending = outgoing;
                 } else {
@@ -155,7 +165,9 @@ int runFixedRateClient(int socket_fd, net::ReceiveBuffer& buffer,
             if (written > 0) {
                 pending = pending.subspan(static_cast<std::size_t>(written));
                 if (pending.empty()) {
-                    send_lateness.push_back(elapsedSinceDeadline(replies.deadlines.back(), Clock::now()));
+                    auto& timing = replies.timings.back();
+                    timing.sent_at = Clock::now();
+                    send_lateness.push_back(elapsedMicroseconds(timing.deadline, timing.sent_at));
                     ++sent;
                 }
             } else if (written == 0 || (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK)) {

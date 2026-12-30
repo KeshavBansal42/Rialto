@@ -14,6 +14,8 @@ cmake --build build --target rialto_server rialto_client
 
 Run `./build/rialto_server --spsc-commands` to use the single-producer, single-consumer queue for commands sent from the gateway to the engine worker.
 
+The server enables `TCP_NODELAY` on accepted sockets by default. Use `--no-tcp-nodelay` to disable it or `--tcp-nodelay` to enable it explicitly. Pass one of the two flags at most.
+
 In a second terminal, run `./build/rialto_client --interactive`.
 
 Add `--tick-size-cents 5` to display prices in dollars. For example, a bid at 101 ticks displays as `$5.05`. Enter order prices in ticks.
@@ -33,7 +35,7 @@ To see a trade, place `buy 100 10` in one client. Open another interactive clien
 
 On a fresh server, run `./build/rialto_client --fixed-rate 100 3` to send three buys for 10 units at 100 ticks, scheduled 100 µs apart on one connection. The client reads replies while sends are pending. It reports p50 and p95 from each planned send time through `RESTED` and separately measures send lateness through the moment the socket accepts the order's last byte. The buys remain in the book after disconnect.
 
-The offered rate is one buy per scheduled interval. The achieved rate divides the number of completed buys by the time from the first planned send to the last `RESTED`.
+The client also reports send-to-`RESTED` p50 and p95, measured from when the socket accepts the order's last byte. The offered rate is one buy per scheduled interval. The achieved rate divides the number of completed buys by the time from the first planned send to the last `RESTED`.
 
 ## Record a session
 
@@ -135,6 +137,73 @@ The table shows medians across the three trials. Client latency covers buy submi
 | SPSC | 28 / 40 | 28 / 37 | 64.85 | 30,838 |
 
 The SPSC command queue showed **no consistent speedup**. Median combined throughput was **1.1% lower**, and the faster mode varied across trials.
+
+## Release TCP benchmark at fixed send rates
+
+Ran the Release server and client from `9b48c86` on loopback with the default mutex-backed command queue. The gateway, engine worker, and client ran on separate physical cores. Each interval ran three trials with a fresh, empty server, rotating the interval order. One client sent 10,000 buys of 10 units at 100 ticks and verified all 10,000 reached `RESTED`.
+
+| Send interval | Offered buys/s | Median achieved buys/s | Median p95 send lateness (µs) | Median p95 scheduled-to-`RESTED` (µs) |
+| ---: | ---: | ---: | ---: | ---: |
+| 100 µs | 10,000 | 10,000 | 69 | 209 |
+| 25 µs | 40,000 | 39,997 | 58 | 22,430 |
+| 5 µs | 200,000 | 110,823 | 38 | 5,921 |
+
+Rialto **kept up at 10,000 and 40,000 offered buys/s**. At 200,000 offered buys/s, it achieved **110,823 buys/s**, or 55.4% of the target. Tail latency varied widely at 40,000 buys/s. The three scheduled-to-`RESTED` p95 values were **22.43 ms, 94 µs, and 22.96 ms**, with achieved throughput near target in all three trials.
+
+### Send-to-`RESTED` latency at 40,000 buys/s
+
+Repeated the 25 µs interval in three Release trials with the same setup and 10,000 buys per trial. Send-to-`RESTED` latency starts when the client socket accepts the order's last byte and ends when the client receives the complete `RESTED` frame.
+
+| Trial | Achieved buys/s | p95 send lateness (µs) | p95 send-to-`RESTED` (µs) | p95 scheduled-to-`RESTED` (µs) |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 39,997.4 | 40 | 86 | 112 |
+| 2 | 39,991.6 | 57 | 22,015 | 22,026 |
+| 3 | 39,995.7 | 58 | 22,436 | 22,448 |
+
+The **roughly 22 ms p95 spikes occurred after send completion**. Send-to-`RESTED` p95 reached 22.015 ms and 22.436 ms in two trials, while p95 send lateness stayed between 40 and 58 µs across all three. The measured interval includes TCP transport, server processing, and client receive time.
+
+### Server-side `TCP_NODELAY` at 40,000 buys/s
+
+Compared the same Release server with and without `TCP_NODELAY` in five paired trials. To repeat the comparison, use `--tcp-nodelay` and `--no-tcp-nodelay`. Each run started with an empty book and completed 10,000 buys at a 25 µs interval. The gateway, engine worker, and client ran on separate physical cores, and the mode that ran first alternated between pairs.
+
+| Server `TCP_NODELAY` | Median achieved buys/s | Median send-to-`RESTED` p95 (µs) | Runs with p95 ≥ 20 ms |
+| --- | ---: | ---: | ---: |
+| Off | 39,996.2 | 254 | 2 of 5 |
+| On | 39,996.7 | 55 | 0 of 5 |
+
+With `TCP_NODELAY` enabled, median send-to-`RESTED` p95 dropped from **254 µs to 55 µs**, and the roughly 22 ms spikes went from **2 of 5 runs to 0 of 5**. The two spikes with the flag off were 21.773 ms and 22.500 ms. Achieved throughput stayed near **40,000 buys/s** in both modes.
+
+### Server-side `TCP_NODELAY` at 200,000 buys/s
+
+Repeated the comparison with the same Release binaries and CPU placement at a 5 µs send interval. Five paired trials alternated which mode ran first. Each run started with an empty book and completed 10,000 buys.
+
+| Server `TCP_NODELAY` | Median achieved buys/s | Median p95 send lateness (µs) | Median send-to-`RESTED` p95 (µs) |
+| --- | ---: | ---: | ---: |
+| Off | 110,042 | 41 | 5,739 |
+| On | 199,844 | 28 | 120 |
+
+With `TCP_NODELAY` enabled, median achieved throughput rose from **110,042 to 199,844 buys/s**, an **81.6% increase**, and median send-to-`RESTED` p95 dropped from **5,739 µs to 120 µs**. All five runs with the flag on stayed near the 200,000 buys/s target. With the flag off, two runs stayed near target and three finished near 110,000 buys/s.
+
+### Mutex vs. SPSC at 200,000 buys/s
+
+Compared the default mutex-backed command queue with `--spsc-commands` using the same Release binaries and server-side `TCP_NODELAY` enabled for both modes. The gateway, worker, and client ran on separate physical cores. Five paired trials alternated which mode ran first. Every run started with an empty book and completed 10,000 buys at a 5 µs send interval.
+
+| Command queue | Median achieved buys/s | Median p95 send lateness (µs) | Median send-to-`RESTED` p95 (µs) |
+| --- | ---: | ---: | ---: |
+| Mutex-backed | 199,759.9 | 29 | 112 |
+| SPSC | 199,812.3 | 39 | 155 |
+
+Throughput was **essentially unchanged** at roughly 199,800 buys/s. Median send-to-`RESTED` p95 rose from **112 µs to 155 µs** with SPSC. The paired results varied, with SPSC recording a lower send-to-`RESTED` p95 in three of five pairs.
+
+To rerun the comparison, build and run the Release benchmark target. It starts a fresh server for each trial and saves the ordered trials and medians as JSON.
+
+```sh
+cmake -S . -B build/release -DCMAKE_BUILD_TYPE=Release
+cmake --build build/release --target fixed_rate_queues_bench
+./build/release/fixed_rate_queues_bench
+```
+
+The report goes to `build/release/fixed-rate-queues.json` by default. Use `--cpus 2 4 6` to reproduce the CPU placement above, or choose three available CPUs on separate physical cores. For a quick check, run `./build/release/fixed_rate_queues_bench --pairs 1 --buys 10 --output /tmp/rialto-queues-smoke.json`.
 
 ## Release capped order-book benchmark
 

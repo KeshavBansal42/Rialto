@@ -22,12 +22,14 @@ int main() {
         std::cerr << "Expected a send at 170 us to keep its 100 us deadline and the next deadline at 200 us.\n";
         return 1;
     }
-    if (rialto::elapsedSinceDeadline(*late_deadline, sent_at) != 70us) {
+    if (rialto::elapsedMicroseconds(*late_deadline, sent_at) != 70us) {
         std::cerr << "Expected 70 us of send lateness for an order due at 100 us and sent at 170 us.\n";
         return 1;
     }
-    if (rialto::elapsedSinceDeadline(*late_deadline, start + 230us) != 130us) {
-        std::cerr << "Expected the 130 us sample to include the 70 us send delay.\n";
+    const auto rested_at = start + 230us;
+    if (rialto::elapsedMicroseconds(sent_at, rested_at) != 60us ||
+        rialto::elapsedMicroseconds(*late_deadline, rested_at) != 130us) {
+        std::cerr << "Expected 60 us from send to RESTED and 130 us from the scheduled time.\n";
         return 1;
     }
     if (schedule.takeDue(start + 200us) != start + 200us || schedule.nextDeadline() != start + 300us ||

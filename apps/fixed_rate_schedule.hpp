@@ -43,9 +43,9 @@ private:
     const Clock::duration interval_;
 };
 
-[[nodiscard]] inline std::chrono::microseconds elapsedSinceDeadline(
-    FixedRateSchedule::Clock::time_point deadline, FixedRateSchedule::Clock::time_point observed_at) noexcept {
-    return std::chrono::duration_cast<std::chrono::microseconds>(observed_at - deadline);
+[[nodiscard]] inline std::chrono::microseconds elapsedMicroseconds(
+    FixedRateSchedule::Clock::time_point start, FixedRateSchedule::Clock::time_point end) noexcept {
+    return std::chrono::duration_cast<std::chrono::microseconds>(end - start);
 }
 
 [[nodiscard]] inline std::optional<double> buysPerSecond(

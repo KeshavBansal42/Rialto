@@ -26,6 +26,7 @@
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <pthread.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
@@ -543,7 +544,7 @@ void stopClientReads(Clients& clients) {
 template <typename CommandQueue>
 int runGateway(rialto::SocketFd listener, int epoll_fd, int reply_event_fd, int shutdown_fd, CommandQueue& commands,
                rialto::BoundedQueue<rialto::EngineReply>& replies,
-               const std::atomic<rialto::EngineWorkerStatus>& worker_status) {
+               const std::atomic<rialto::EngineWorkerStatus>& worker_status, bool tcp_nodelay) {
     Clients clients{epoll_fd, {}, {}};
     rialto::ClientId next_client_id = 1;
     std::uint64_t command_sequence = 0;
@@ -655,6 +656,11 @@ int runGateway(rialto::SocketFd listener, int epoll_fd, int reply_event_fd, int 
         }
 
         rialto::SocketFd socket(accepted_fd);
+        const int nodelay = tcp_nodelay ? 1 : 0;
+        if (::setsockopt(socket.get(), IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay)) == -1) {
+            std::perror("setsockopt TCP_NODELAY");
+            continue;
+        }
         const auto client_id = next_client_id++;
         const auto client = clients.by_id.try_emplace(client_id, std::move(socket)).first;
         if (!watchClient(clients, EPOLL_CTL_ADD, client_id, client->second)) {
@@ -670,7 +676,8 @@ int runGateway(rialto::SocketFd listener, int epoll_fd, int reply_event_fd, int 
 
 int main(int argc, char* argv[]) {
     constexpr std::string_view usage = "Usage: rialto_server [--journal <path>] [--max-resting-orders <count>] "
-                                       "[--min-price <ticks>] [--max-price <ticks>] [--spsc-commands]\n";
+                                       "[--min-price <ticks>] [--max-price <ticks>] [--spsc-commands] "
+                                       "[--tcp-nodelay|--no-tcp-nodelay]\n";
     if (argc == 2 && std::string_view(argv[1]) == "--help") {
         std::cout << usage;
         return 0;
@@ -680,10 +687,15 @@ int main(int argc, char* argv[]) {
     std::optional<rialto::Price> min_price;
     std::optional<rialto::Price> max_price;
     bool use_spsc_commands = false;
+    std::optional<bool> tcp_nodelay;
     for (int index = 1; index < argc; ++index) {
         const std::string_view option = argv[index];
         if (option == "--spsc-commands" && !use_spsc_commands) {
             use_spsc_commands = true;
+            continue;
+        }
+        if ((option == "--tcp-nodelay" || option == "--no-tcp-nodelay") && !tcp_nodelay.has_value()) {
+            tcp_nodelay = option == "--tcp-nodelay";
             continue;
         }
         if (++index == argc) {
@@ -821,7 +833,7 @@ int main(int argc, char* argv[]) {
 
         std::cout << "Listening on 127.0.0.1:" << port << std::endl;
         const int status = runGateway(std::move(listener), epoll_fd.get(), reply_event.get(), shutdown_event.get(),
-                                      commands, replies, worker_status);
+                                      commands, replies, worker_status, tcp_nodelay.value_or(true));
         commands.close();
         // Keep making room for replies until the worker has drained accepted commands.
         while (replies.waitPop()) {

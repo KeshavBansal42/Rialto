@@ -31,6 +31,11 @@ add_executable(rialto_client apps/rialto_client.cpp apps/interactive_client.cpp 
 target_compile_features(rialto_client PRIVATE cxx_std_20)
 target_include_directories(rialto_client PRIVATE include)
 
+add_executable(fixed_rate_queues_bench benchmarks/fixed_rate_queues_bench.cpp)
+target_compile_features(fixed_rate_queues_bench PRIVATE cxx_std_20)
+target_link_libraries(fixed_rate_queues_bench PRIVATE Threads::Threads)
+add_dependencies(fixed_rate_queues_bench rialto_server rialto_client)
+
 add_executable(rialto_replay apps/rialto_replay.cpp)
 target_compile_features(rialto_replay PRIVATE cxx_std_20)
 target_include_directories(rialto_replay PRIVATE include)
