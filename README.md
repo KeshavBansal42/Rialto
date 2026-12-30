@@ -72,6 +72,45 @@ cmake --build build --target rialto_replay
 
 A truncated final record produces a warning and the book rebuilt through the last complete command. A format error or a command sequence gap exits with an error.
 
+### Demo a trade and replay the book
+
+From the repository root, build the three executables and start a fresh journal in the first terminal.
+
+```sh
+cmake -S . -B build/demo -DCMAKE_BUILD_TYPE=Release
+cmake --build build/demo --target rialto_server rialto_client rialto_replay
+demo_dir=$(mktemp -d)
+./build/demo/rialto_server --journal "$demo_dir/session.bin"
+```
+
+In a second terminal at the repository root, run these two commands in order. The first connection places the bid and quits. The second sells into that bid and subscribes to see what remains.
+
+```sh
+printf 'buy 100 10\nquit\n' | ./build/demo/rialto_client --interactive
+printf 'market sell 4\nsubscribe\nquit\n' | ./build/demo/rialto_client --interactive
+```
+
+The second client receives a fill for 4 units at 100. Its snapshot contains one bid level and zero ask levels.
+
+```text
+SNAP_BEGIN watermark=8
+SNAP_LEVEL side=bid price=100 quantity=6
+SNAP_END watermark=8
+```
+
+Press **Ctrl+C** in the first terminal to stop the server and flush the journal. In that same terminal, replay the journal.
+
+```sh
+./build/demo/rialto_replay "$demo_dir/session.bin"
+```
+
+```text
+Last command replayed: 3
+Bids (1)
+  6 at 100
+Asks (0)
+```
+
 ## Release TCP round-trip baseline
 
 Measured at commit `9f00967` on an AMD Ryzen 7 6800H running Linux x86-64. The client and server used GCC 13.3.0 with CMake's `Release` configuration (`-O3 -DNDEBUG`).
